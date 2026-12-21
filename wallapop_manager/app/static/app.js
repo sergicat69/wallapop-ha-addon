@@ -641,6 +641,10 @@ $("#pub-cat-search").addEventListener("input", async () => {
   box.classList.remove("hidden");
 });
 
+$("#pub-shipping").addEventListener("change", () => {
+  $("#pub-weight-wrap").classList.toggle("hidden", !$("#pub-shipping").checked);
+});
+
 $("#pub-photos").addEventListener("change", () => {
   const box = $("#pub-previews");
   box.innerHTML = "";
@@ -669,6 +673,9 @@ $("#btn-ai-photo").addEventListener("click", async () => {
       if (r.description) $("#pub-description").value = r.description;
       if (r.price != null) $("#pub-price").value = r.price;
       if (r.condition) $("#pub-condition").value = r.condition;
+      if (r.max_weight_kg && $(`#pub-weight option[value="${r.max_weight_kg}"]`)) {
+        $("#pub-weight").value = String(r.max_weight_kg);
+      }
       if (r.category_leaf_id && r.category_path) {
         selectCategory(r.category_leaf_id, r.category_path);
       }

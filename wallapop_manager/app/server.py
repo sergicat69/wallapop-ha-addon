@@ -415,7 +415,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.2.0",
+            "version": "1.2.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -805,6 +805,7 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
         "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
         "- category_leaf_id: string con el ID numérico exacto de la categoría hoja más precisa\n"
         "- category_alternatives: array de hasta 3 IDs numéricos exactos (strings) de las mejores categorías hoja ordenadas de mejor a peor\n"
+        "- max_weight_kg: entero entre [1, 2, 5, 10, 20, 30] con el tramo de envío más pequeño/barato donde quepa el objeto (1 = paquete pequeño 0-1kg, 2 = 1-2kg, 5 = mediano 2-5kg, 10 = grande 5-10kg, 20/30 = voluminoso)\n"
     )
     if hint:
         prompt += f"\nNota del vendedor: {hint}\n"
@@ -988,7 +989,7 @@ async def api_publish_item(request: Request) -> JSONResponse:
     condition = str(form.get("condition", "good")).strip() or "good"
     category_leaf_id = str(form.get("category_leaf_id", "10088")).strip() or "10088"
     shipping_allowed = str(form.get("shipping_allowed", "true")).lower() in ("true", "1", "yes", "on")
-    max_weight_kg = int(str(form.get("max_weight_kg", "2") or "2"))
+    max_weight_kg = int(str(form.get("max_weight_kg", "1") or "1"))
 
     if not title or not price_raw:
         return JSONResponse({"ok": False, "error": "Título y precio son obligatorios."}, status_code=400)
