@@ -18,7 +18,10 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+  navigator.serviceWorker
+    .register("./sw.js?v=1.5.1")
+    .then((reg) => reg.update())
+    .catch(() => {});
 }
 
 function showToast(msg, ms = 3000) {

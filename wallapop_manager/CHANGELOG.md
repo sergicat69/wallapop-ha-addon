@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 1.5.1
+- Cabeceras `Cache-Control: no-store` en `/sw.js`, `/` y `/manifest.json` para que Cloudflare nunca sirva un Service Worker antiguo en caché.
+
 ## 1.5.0
 - **🎨 Identidad FabricadoEn3D:** logo propio en cabecera, pantalla de bloqueo, icono de la app móvil, notificaciones push e icono del add-on.
 - **🔔 Fix de Web Push (VAPID):** formato de clave privada corregido para `pywebpush` manteniendo tu suscripción actual.
