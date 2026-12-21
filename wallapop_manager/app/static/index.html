@@ -34,26 +34,54 @@
       <div class="topbar-left">
         <img src="./static/icon.svg" alt="" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop</div>
+          <div class="brand-title">Wallapop <span class="ver-tag">v1.1</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
-      <button id="btn-refresh" class="icon-btn" title="Actualizar" aria-label="Actualizar">↻</button>
+      <div class="topbar-actions">
+        <span id="ai-pill" class="mini-pill hidden">✨ IA</span>
+        <button id="btn-refresh" class="icon-btn" title="Actualizar" aria-label="Actualizar">↻</button>
+      </div>
     </header>
 
     <main class="content">
       <!-- TAB: CHATS -->
       <section id="tab-chats" class="tab-panel active">
-        <div class="search-bar">
+        <div class="toolbar">
           <input id="chat-search" type="search" placeholder="Buscar por artículo o usuario..." />
+          <button id="btn-open-bulk" class="btn btn-secondary btn-sm" title="Seguimiento masivo">📣</button>
+        </div>
+        <div class="filter-pills" id="chat-filters">
+          <button class="pill active" data-filter="all">Todos</button>
+          <button class="pill" data-filter="unread">Sin leer</button>
+          <button class="pill" data-filter="need_reply">Por contestar</button>
+          <button class="pill" data-filter="waiting">Esperando</button>
         </div>
         <div id="chats-list" class="list"></div>
       </section>
 
       <!-- TAB: MIS ANUNCIOS -->
       <section id="tab-items" class="tab-panel">
-        <div class="search-bar">
+        <div id="items-stats" class="stats-bar hidden">
+          <div class="stat-box"><strong id="st-total">0</strong><span>Total</span></div>
+          <div class="stat-box"><strong id="st-active">0</strong><span>Activos</span></div>
+          <div class="stat-box"><strong id="st-reserved">0</strong><span>Reserv.</span></div>
+          <div class="stat-box accent"><strong id="st-value">0 €</strong><span>En venta</span></div>
+        </div>
+        <div class="toolbar">
           <input id="item-search" type="search" placeholder="Filtrar mis anuncios..." />
+          <select id="item-sort" class="sort-select" aria-label="Ordenar">
+            <option value="default">Recientes</option>
+            <option value="price_desc">Precio ↓</option>
+            <option value="price_asc">Precio ↑</option>
+            <option value="title">A-Z</option>
+          </select>
+        </div>
+        <div class="filter-pills" id="item-filters">
+          <button class="pill active" data-filter="all">Todos</button>
+          <button class="pill" data-filter="active">Activos</button>
+          <button class="pill" data-filter="reserved">Reservados</button>
+          <button class="pill" data-filter="sold">Vendidos</button>
         </div>
         <div id="items-list" class="items-grid"></div>
       </section>
@@ -69,8 +97,13 @@
             <div id="pub-previews" class="photo-previews"></div>
           </label>
 
+          <div class="ai-box">
+            <input id="pub-ai-hint" type="text" placeholder="Nota opcional para la IA (ej. casi sin uso, incluye caja)..." />
+            <button id="btn-ai-photo" type="button" class="btn btn-ai btn-full">✨ Rellenar anuncio con IA desde la foto</button>
+          </div>
+
           <label class="field">
-            <span>Título</span>
+            <span>Título (máx. 50)</span>
             <input id="pub-title" type="text" maxlength="50" placeholder="Ej. Nintendo Switch OLED" required />
           </label>
 
@@ -92,17 +125,17 @@
           </div>
 
           <label class="field">
-            <span>Categoría (ID hoja)</span>
+            <span>Categoría</span>
             <select id="pub-category">
-              <option value="10088">Otros / General (10088)</option>
-              <option value="12465">Hogar y jardín (12465)</option>
-              <option value="12467">Electrodomésticos / Hogar (12467)</option>
-              <option value="12461">Niños y bebés (12461)</option>
-              <option value="24200">Informática y electrónica (24200)</option>
-              <option value="12545">Tecnología y móviles (12545)</option>
-              <option value="12463">Deporte y ocio (12463)</option>
-              <option value="12464">Consolas y videojuegos (12464)</option>
-              <option value="12466">Moda y accesorios (12466)</option>
+              <option value="10088">Otros / General</option>
+              <option value="12465">Hogar y jardín</option>
+              <option value="12467">Electrodomésticos / Hogar</option>
+              <option value="12461">Niños y bebés</option>
+              <option value="24200">Informática y electrónica</option>
+              <option value="12545">Tecnología y móviles</option>
+              <option value="12463">Deporte y ocio</option>
+              <option value="12464">Consolas y videojuegos</option>
+              <option value="12466">Moda y accesorios</option>
             </select>
           </label>
 
@@ -132,7 +165,7 @@
         </form>
       </section>
 
-      <!-- TAB: SESIÓN / AJUSTES -->
+      <!-- TAB: SESIÓN / IA / NOTIFICACIONES -->
       <section id="tab-settings" class="tab-panel">
         <div class="card form-stack">
           <h2>Estado de la sesión</h2>
@@ -141,11 +174,41 @@
         </div>
 
         <div class="card form-stack">
+          <h3>✨ Inteligencia Artificial (Gemini)</h3>
+          <p class="muted small">
+            Activa la creación de anuncios desde fotos, mejora de textos y respuestas inteligentes en chats. Puedes sacar una clave gratuita en <code>aistudio.google.com</code>.
+          </p>
+          <input id="set-gemini-key" type="password" placeholder="AIza... (clave API de Gemini)" />
+          <div id="ha-notify-box" class="form-stack hidden">
+            <h3>🔔 Avisos push en Home Assistant</h3>
+            <label class="field">
+              <span>Dispositivo móvil a notificar</span>
+              <select id="set-notify-service">
+                <option value="">Desactivado</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Comprobar mensajes nuevos cada</span>
+              <select id="set-poll-mins">
+                <option value="0">Desactivado</option>
+                <option value="2">2 minutos</option>
+                <option value="5">5 minutos</option>
+                <option value="10">10 minutos</option>
+                <option value="15">15 minutos</option>
+                <option value="30">30 minutos</option>
+              </select>
+            </label>
+            <button id="btn-test-notify" type="button" class="btn btn-secondary btn-full">Probar aviso en mi móvil</button>
+          </div>
+          <button id="btn-save-settings" type="button" class="btn btn-primary btn-full">Guardar IA y avisos</button>
+        </div>
+
+        <div class="card form-stack">
           <h3>Conectar con cookies (recomendado)</h3>
           <p class="muted small">
             En Chrome/Edge abre <code>es.wallapop.com</code> → F12 → Network → Doc → <code>wall</code> → Request Headers → copia el valor completo de <code>Cookie:</code> y pégalo aquí.
           </p>
-          <textarea id="cookies-input" rows="4" placeholder="device_id=...; device_fgp=...; accessToken=...; __Secure-next-auth.session-token=..."></textarea>
+          <textarea id="cookies-input" rows="3" placeholder="device_id=...; device_fgp=...; accessToken=...; __Secure-next-auth.session-token=..."></textarea>
           <button id="btn-save-cookies" class="btn btn-primary btn-full">Guardar y verificar cookies</button>
         </div>
 
@@ -175,7 +238,7 @@
       </button>
       <button class="tab-btn" data-tab="settings">
         <span class="tab-ico">⚙️</span>
-        <span>Sesión</span>
+        <span>Ajustes</span>
       </button>
     </nav>
   </div>
@@ -191,15 +254,39 @@
     </div>
     <div id="chat-messages" class="chat-messages"></div>
     <div class="quick-replies">
-      <button class="chip" data-text="¡Hola! Sí, sigue disponible 😊">Sigue disponible</button>
-      <button class="chip" data-text="¡Hola! Qué tal, ¿al final sigues interesado/a? Cualquier cosa me dices 😊">¿Sigues interesado?</button>
-      <button class="chip" data-text="Perfecto, cuando quieras quedamos 👌">Quedamos</button>
-      <button id="btn-ai-suggest" class="chip chip-ai hidden">✨ Sugerir con IA</button>
+      <button class="chip chip-ai" data-ai-tone="amable">✨ Amable</button>
+      <button class="chip chip-ai" data-ai-tone="seguimiento">✨ Seguimiento</button>
+      <button class="chip chip-ai" data-ai-tone="firme">✨ Firme precio</button>
+      <button class="chip chip-ai" data-ai-tone="quedada">✨ Quedada/Envío</button>
+      <button class="chip" data-text="¡Hola! Sí, sigue disponible 😊">Disponible</button>
     </div>
     <form id="reply-form" class="reply-bar">
       <input id="reply-input" type="text" placeholder="Escribe un mensaje..." autocomplete="off" required />
       <button type="submit" class="btn btn-primary">Enviar</button>
     </form>
+  </div>
+
+  <!-- BULK FOLLOW-UP MODAL -->
+  <div id="bulk-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="bulk-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">📣 Seguimiento masivo</div>
+        <div class="modal-subtitle">Envía un recordatorio a varios chats de un artículo</div>
+      </div>
+    </div>
+    <div class="modal-body form-stack">
+      <label class="field">
+        <span>Filtrar por artículo</span>
+        <select id="bulk-item-select"></select>
+      </label>
+      <div id="bulk-targets" class="bulk-list"></div>
+      <label class="field">
+        <span>Mensaje a enviar</span>
+        <textarea id="bulk-message" rows="3">¡Hola! Qué tal, ¿al final sigues interesado/a? Sigue disponible, cualquier cosa me dices 😊</textarea>
+      </label>
+      <button id="btn-send-bulk" type="button" class="btn btn-primary btn-full">Enviar a los seleccionados</button>
+    </div>
   </div>
 
   <!-- EDIT ITEM MODAL -->
@@ -209,10 +296,12 @@
       <div class="modal-title-wrap">
         <div class="modal-title">Editar anuncio</div>
       </div>
+      <a id="edit-ext-link" class="icon-btn link-btn hidden" target="_blank" rel="noopener" title="Abrir en Wallapop">↗</a>
     </div>
     <div class="modal-body">
       <form id="edit-form" class="form-stack">
         <input type="hidden" id="edit-id" />
+        <button id="btn-ai-improve" type="button" class="btn btn-ai btn-full">✨ Mejorar título y descripción con IA</button>
         <label class="field">
           <span>Título</span>
           <input id="edit-title" type="text" maxlength="50" required />

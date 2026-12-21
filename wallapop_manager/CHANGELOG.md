@@ -1,0 +1,16 @@
+# Historial de cambios
+
+## 1.1.0
+- **✨ Publicar desde foto con IA (Gemini Vision):** sube una foto y genera título, descripción, estado, categoría y precio sugerido.
+- **🤖 Respuestas IA con tono en chats:** *Amable*, *Seguimiento*, *Negociar firme* o *Quedada/Envío* (con plantillas locales si aún no has puesto clave de Gemini).
+- **✨ Mejorar anuncios con IA:** optimiza título y descripción de anuncios existentes + enlace directo a Wallapop.
+- **📣 Seguimiento masivo:** agrupa chats por artículo y envía recordatorios a los seleccionados con confirmación previa.
+- **📊 Panel de inventario y filtros:** valor total en venta, contadores (activos, reservados, vendidos) y ordenación por precio.
+- **🔔 Alertas push opcionales por Home Assistant:** aviso automático al móvil cuando recibes un mensaje nuevo.
+- **📱 Service Worker (`sw.js`)** y ajuste de clave de Gemini / notificaciones directo desde la app.
+
+## 1.0.1
+- Cambio de puerto por defecto a `8199` para evitar conflictos con `8099`.
+
+## 1.0.0
+- Versión inicial con Ingress, PWA móvil, chats, anuncios y publicación con fotos.

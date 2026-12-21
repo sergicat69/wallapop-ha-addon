@@ -1,7 +1,7 @@
 name: "Wallapop Manager"
-version: "1.0.1"
+version: "1.1.0"
 slug: "wallapop_manager"
-description: "App móvil (PWA) y panel en Home Assistant para gestionar tus anuncios, publicar con fotos y responder chats de Wallapop 24/7."
+description: "App móvil (PWA) + IA y panel en Home Assistant para gestionar chats, mejorar anuncios, publicar desde fotos y recibir avisos de Wallapop 24/7."
 arch:
   - aarch64
   - amd64
@@ -13,6 +13,7 @@ ingress: true
 ingress_port: 8199
 panel_icon: "mdi:shopping"
 panel_title: "Wallapop"
+homeassistant_api: true
 ports:
   8199/tcp: 8199
 ports_description:
@@ -20,6 +21,10 @@ ports_description:
 options:
   app_password: ""
   gemini_api_key: ""
+  notify_service: ""
+  poll_interval_minutes: 0
 schema:
   app_password: password?
   gemini_api_key: password?
+  notify_service: str?
+  poll_interval_minutes: int(0,120)?

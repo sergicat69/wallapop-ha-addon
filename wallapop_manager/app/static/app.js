@@ -1,9 +1,12 @@
 const state = {
   conversations: [],
   items: [],
+  stats: null,
   activeConv: null,
   activeMessages: [],
   activeItem: null,
+  chatFilter: "all",
+  itemFilter: "all",
   aiEnabled: false,
   loggedIn: false,
 };
@@ -11,7 +14,11 @@ const state = {
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-function showToast(msg, ms = 2800) {
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+function showToast(msg, ms = 3000) {
   const el = $("#toast");
   el.textContent = msg;
   el.classList.remove("hidden");
@@ -62,30 +69,48 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+// Resize image client-side for fast Gemini Vision calls
+async function compressImageForAI(file, maxSide = 1024) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => resolve(blob || file), "image/jpeg", 0.82);
+    };
+    img.onerror = () => resolve(file);
+    img.src = URL.createObjectURL(file);
+  });
+}
+
 // --- Tabs ---
 function switchTab(name) {
   $$(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
+  if (name === "settings") loadSettings();
 }
 
 $$(".tab-btn").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 
-// --- Status ---
+// --- Status & Settings ---
 async function loadStatus() {
   const pill = $("#status-pill");
   const details = $("#session-details");
   const data = await api("status");
   state.loggedIn = Boolean(data.logged_in && data.verified);
   state.aiEnabled = Boolean(data.ai_enabled);
-  $("#btn-ai-suggest").classList.toggle("hidden", !state.aiEnabled);
+  $("#ai-pill").classList.toggle("hidden", !state.aiEnabled);
   $("#btn-logout-wp").classList.toggle("hidden", !data.logged_in);
 
   if (data.logged_in && data.verified) {
     pill.textContent = `Conectado · ${data.unread_count ?? 0} sin leer`;
     pill.className = "status-pill ok";
-    details.innerHTML = `✅ Sesión activa (${escapeHtml(data.source || "browser")})<br/>Caducidad token actual: ${escapeHtml(data.expiry || "auto-renovable")}`;
+    details.innerHTML = `✅ Sesión activa (${escapeHtml(data.source || "browser")})<br/>Token actual hasta: ${escapeHtml(data.expiry || "auto-renovable")}`;
     updateBadge(data.unread_count || 0);
   } else if (data.logged_in) {
     pill.textContent = "Sesión caducada";
@@ -98,6 +123,51 @@ async function loadStatus() {
   }
   return state.loggedIn;
 }
+
+async function loadSettings() {
+  const data = await api("settings");
+  if (!data.ok) return;
+  $("#set-gemini-key").value = data.ai_enabled ? "********" : "";
+  const notifyBox = $("#ha-notify-box");
+  if (data.notify_services && data.notify_services.length) {
+    notifyBox.classList.remove("hidden");
+    const sel = $("#set-notify-service");
+    sel.innerHTML = `<option value="">Desactivado</option>` +
+      data.notify_services
+        .map((s) => `<option value="${escapeHtml(s)}"${s === data.notify_service ? " selected" : ""}>${escapeHtml(s)}</option>`)
+        .join("");
+    $("#set-poll-mins").value = String(data.poll_interval_minutes || 0);
+  } else {
+    notifyBox.classList.add("hidden");
+  }
+}
+
+$("#btn-save-settings").addEventListener("click", async () => {
+  const payload = {
+    gemini_api_key: $("#set-gemini-key").value.trim(),
+  };
+  if (!$("#ha-notify-box").classList.contains("hidden")) {
+    payload.notify_service = $("#set-notify-service").value;
+    payload.poll_interval_minutes = Number($("#set-poll-mins").value || 0);
+  }
+  const data = await api("settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (data.ok) {
+    showToast("Ajustes de IA y avisos guardados ✓");
+    loadStatus();
+    loadSettings();
+  } else {
+    showToast(data.error || "Error guardando ajustes");
+  }
+});
+
+$("#btn-test-notify").addEventListener("click", async () => {
+  const data = await api("notify/test", { method: "POST" });
+  showToast(data.ok ? "Aviso de prueba enviado al móvil ✓" : (data.message || "Guarda primero tu dispositivo"));
+});
 
 function updateBadge(n) {
   const b = $("#unread-badge");
@@ -126,20 +196,24 @@ async function loadInbox() {
 function renderInbox() {
   const q = ($("#chat-search").value || "").toLowerCase().trim();
   const list = $("#chats-list");
-  const filtered = state.conversations.filter(
-    (c) =>
-      !q ||
-      (c.item.title || "").toLowerCase().includes(q) ||
-      (c.with_user.name || "").toLowerCase().includes(q)
-  );
+  const filtered = state.conversations.filter((c) => {
+    if (state.chatFilter === "unread" && !(c.unread > 0)) return false;
+    if (state.chatFilter === "need_reply" && c.last_message.from_self) return false;
+    if (state.chatFilter === "waiting" && !c.last_message.from_self) return false;
+    if (q) {
+      const hay = `${c.item.title || ""} ${c.with_user.name || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
   if (!filtered.length) {
-    list.innerHTML = `<div class="empty">No hay conversaciones</div>`;
+    list.innerHTML = `<div class="empty">No hay conversaciones con ese filtro</div>`;
     return;
   }
   list.innerHTML = filtered
     .map(
       (c) => `
-      <div class="chat-row" data-id="${escapeHtml(c.id)}">
+      <div class="chat-row ${!c.last_message.from_self ? "needs-reply" : ""}" data-id="${escapeHtml(c.id)}">
         <img class="chat-thumb" src="${escapeHtml(c.item.image_url || "./static/icon.svg")}" alt="" />
         <div class="chat-meta">
           <div class="chat-top">
@@ -159,6 +233,14 @@ function renderInbox() {
 }
 
 $("#chat-search").addEventListener("input", renderInbox);
+$$("#chat-filters .pill").forEach((p) =>
+  p.addEventListener("click", () => {
+    $$("#chat-filters .pill").forEach((x) => x.classList.remove("active"));
+    p.classList.add("active");
+    state.chatFilter = p.dataset.filter;
+    renderInbox();
+  })
+);
 
 async function openChat(convId) {
   const conv = state.conversations.find((c) => c.id === convId);
@@ -201,32 +283,38 @@ $$(".quick-replies .chip[data-text]").forEach((chip) => {
   });
 });
 
-$("#btn-ai-suggest").addEventListener("click", async () => {
-  if (!state.activeConv) return;
-  const btn = $("#btn-ai-suggest");
-  btn.disabled = true;
-  btn.textContent = "Pensando...";
-  try {
-    const data = await api(`conversations/${encodeURIComponent(state.activeConv.id)}/ai-suggest`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        item_title: state.activeConv.item.title,
-        item_price: state.activeConv.item.price,
-        buyer_name: state.activeConv.with_user.name,
-        messages: state.activeMessages,
-      }),
-    });
-    if (data.ok && data.suggestion) {
-      $("#reply-input").value = data.suggestion;
-      $("#reply-input").focus();
-    } else {
-      showToast(data.error || "No se pudo generar sugerencia");
+$$(".quick-replies .chip[data-ai-tone]").forEach((chip) => {
+  chip.addEventListener("click", async () => {
+    if (!state.activeConv) return;
+    const orig = chip.textContent;
+    chip.disabled = true;
+    chip.textContent = "Pensando...";
+    try {
+      const data = await api(`conversations/${encodeURIComponent(state.activeConv.id)}/ai-suggest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          item_title: state.activeConv.item.title,
+          item_price: state.activeConv.item.price,
+          buyer_name: state.activeConv.with_user.name,
+          tone: chip.dataset.aiTone,
+          messages: state.activeMessages,
+        }),
+      });
+      if (data.ok && data.suggestion) {
+        $("#reply-input").value = data.suggestion;
+        $("#reply-input").focus();
+        if (data.mode === "template") {
+          showToast("Plantilla rápida lista (pon tu clave Gemini en Ajustes para IA personalizada)", 3500);
+        }
+      } else {
+        showToast(data.error || "No se pudo generar sugerencia");
+      }
+    } finally {
+      chip.disabled = false;
+      chip.textContent = orig;
     }
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "✨ Sugerir con IA";
-  }
+  });
 });
 
 $("#reply-form").addEventListener("submit", async (e) => {
@@ -256,6 +344,78 @@ $("#reply-form").addEventListener("submit", async (e) => {
   }
 });
 
+// --- Bulk Follow-Up ---
+$("#btn-open-bulk").addEventListener("click", () => {
+  const mineConvs = state.conversations.filter((c) => c.item.is_mine && c.item.status === "published");
+  const byItem = new Map();
+  mineConvs.forEach((c) => {
+    if (!byItem.has(c.item.id)) byItem.set(c.item.id, c.item.title);
+  });
+  const sel = $("#bulk-item-select");
+  sel.innerHTML = `<option value="">Todos los artículos publicados (${mineConvs.length} chats)</option>` +
+    Array.from(byItem.entries())
+      .map(([id, title]) => `<option value="${escapeHtml(id)}">${escapeHtml(title)}</option>`)
+      .join("");
+  renderBulkTargets();
+  $("#bulk-modal").classList.remove("hidden");
+});
+
+function renderBulkTargets() {
+  const itemId = $("#bulk-item-select").value;
+  const list = state.conversations.filter(
+    (c) => c.item.is_mine && c.item.status === "published" && (!itemId || c.item.id === itemId)
+  );
+  const box = $("#bulk-targets");
+  if (!list.length) {
+    box.innerHTML = `<div class="empty">No hay chats activos para este filtro</div>`;
+    return;
+  }
+  box.innerHTML = list
+    .map(
+      (c) => `
+      <label class="bulk-item">
+        <input type="checkbox" class="bulk-check" value="${escapeHtml(c.id)}" ${itemId ? "checked" : ""} />
+        <div class="bulk-item-info">
+          <div class="bulk-item-name">${escapeHtml(c.with_user.name)} · ${escapeHtml(c.item.title)}</div>
+          <div class="bulk-item-sub">${c.last_message.from_self ? "Tú: " : ""}${escapeHtml(c.last_message.text)}</div>
+        </div>
+      </label>`
+    )
+    .join("");
+}
+
+$("#bulk-item-select").addEventListener("change", renderBulkTargets);
+$("#bulk-back").addEventListener("click", () => $("#bulk-modal").classList.add("hidden"));
+
+$("#btn-send-bulk").addEventListener("click", async () => {
+  const ids = $$(".bulk-check:checked").map((x) => x.value);
+  const message = $("#bulk-message").value.trim();
+  if (!ids.length) return showToast("Selecciona al menos un chat");
+  if (!message) return showToast("Escribe el mensaje");
+  if (!confirm(`¿Enviar este mensaje a ${ids.length} chats?`)) return;
+
+  const btn = $("#btn-send-bulk");
+  btn.disabled = true;
+  btn.textContent = "Enviando...";
+  try {
+    const data = await api("inbox/bulk-reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_ids: ids, message }),
+    });
+    if (data.ok) {
+      showToast(`Enviado a ${data.sent} chats ✓`);
+      $("#bulk-modal").classList.add("hidden");
+      loadInbox();
+    } else {
+      showToast(data.error || "No se pudo enviar");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Enviar a los seleccionados";
+  }
+});
+
 // --- My Items ---
 async function loadItems() {
   const box = $("#items-list");
@@ -266,17 +426,34 @@ async function loadItems() {
     return;
   }
   state.items = data.items || [];
+  state.stats = data.stats || null;
+  if (state.stats) {
+    $("#st-total").textContent = state.stats.total;
+    $("#st-active").textContent = state.stats.active;
+    $("#st-reserved").textContent = state.stats.reserved;
+    $("#st-value").textContent = `${Math.round(state.stats.total_value)} €`;
+    $("#items-stats").classList.remove("hidden");
+  }
   renderItems();
 }
 
 function renderItems() {
   const q = ($("#item-search").value || "").toLowerCase().trim();
+  const sort = $("#item-sort").value;
   const box = $("#items-list");
-  const filtered = state.items.filter(
-    (it) => !q || (it.title || "").toLowerCase().includes(q)
-  );
+  let filtered = state.items.filter((it) => {
+    if (state.itemFilter === "active" && (it.sold || it.reserved)) return false;
+    if (state.itemFilter === "reserved" && (!it.reserved || it.sold)) return false;
+    if (state.itemFilter === "sold" && !it.sold) return false;
+    if (q && !(it.title || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (sort === "price_desc") filtered = [...filtered].sort((a, b) => b.price - a.price);
+  if (sort === "price_asc") filtered = [...filtered].sort((a, b) => a.price - b.price);
+  if (sort === "title") filtered = [...filtered].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+
   if (!filtered.length) {
-    box.innerHTML = `<div class="empty">No hay anuncios</div>`;
+    box.innerHTML = `<div class="empty">No hay anuncios con ese filtro</div>`;
     return;
   }
   box.innerHTML = filtered
@@ -300,6 +477,15 @@ function renderItems() {
 }
 
 $("#item-search").addEventListener("input", renderItems);
+$("#item-sort").addEventListener("change", renderItems);
+$$("#item-filters .pill").forEach((p) =>
+  p.addEventListener("click", () => {
+    $$("#item-filters .pill").forEach((x) => x.classList.remove("active"));
+    p.classList.add("active");
+    state.itemFilter = p.dataset.filter;
+    renderItems();
+  })
+);
 
 function openEditItem(itemId) {
   const it = state.items.find((x) => String(x.id) === String(itemId));
@@ -311,12 +497,46 @@ function openEditItem(itemId) {
   $("#edit-description").value = it.description || "";
   $("#btn-act-reserve").textContent = it.reserved ? "Quitar reserva" : "Reservar";
   $("#btn-act-sold").textContent = it.sold ? "Quitar vendido" : "Marcar vendido";
+  const ext = $("#edit-ext-link");
+  if (it.url) {
+    ext.href = it.url;
+    ext.classList.remove("hidden");
+  } else {
+    ext.classList.add("hidden");
+  }
   $("#edit-modal").classList.remove("hidden");
 }
 
 $("#edit-back").addEventListener("click", () => {
   $("#edit-modal").classList.add("hidden");
   state.activeItem = null;
+});
+
+$("#btn-ai-improve").addEventListener("click", async () => {
+  const btn = $("#btn-ai-improve");
+  btn.disabled = true;
+  btn.textContent = "✨ Mejorando anuncio...";
+  try {
+    const data = await api("ai/improve-item", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: $("#edit-title").value,
+        description: $("#edit-description").value,
+        price: $("#edit-price").value,
+      }),
+    });
+    if (data.ok && data.result) {
+      if (data.result.title) $("#edit-title").value = data.result.title.slice(0, 50);
+      if (data.result.description) $("#edit-description").value = data.result.description;
+      showToast("Texto mejorado con IA ✨ Revisa y guarda");
+    } else {
+      showToast(data.error || "Configura tu clave Gemini en Ajustes", 4000);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ Mejorar título y descripción con IA";
+  }
 });
 
 $("#edit-form").addEventListener("submit", async (e) => {
@@ -370,7 +590,7 @@ $("#btn-act-delete").addEventListener("click", () =>
   runItemAction("delete", "¿Borrar definitivamente este anuncio?")
 );
 
-// --- Publish ---
+// --- Publish + AI Vision ---
 $("#pub-photos").addEventListener("change", () => {
   const box = $("#pub-previews");
   box.innerHTML = "";
@@ -379,6 +599,37 @@ $("#pub-photos").addEventListener("change", () => {
     img.src = URL.createObjectURL(f);
     box.appendChild(img);
   });
+});
+
+$("#btn-ai-photo").addEventListener("click", async () => {
+  const files = $("#pub-photos").files;
+  if (!files || !files.length) return showToast("Sube primero al menos una foto");
+  const btn = $("#btn-ai-photo");
+  btn.disabled = true;
+  btn.textContent = "✨ Analizando foto con IA...";
+  try {
+    const compressed = await compressImageForAI(files[0]);
+    const fd = new FormData();
+    fd.append("photo", compressed, "photo.jpg");
+    fd.append("hint", $("#pub-ai-hint").value.trim());
+    const data = await api("ai/describe-photo", { method: "POST", body: fd });
+    if (data.ok && data.result) {
+      const r = data.result;
+      if (r.title) $("#pub-title").value = String(r.title).slice(0, 50);
+      if (r.description) $("#pub-description").value = r.description;
+      if (r.price != null) $("#pub-price").value = r.price;
+      if (r.condition) $("#pub-condition").value = r.condition;
+      if (r.category_leaf_id && $(`#pub-category option[value="${r.category_leaf_id}"]`)) {
+        $("#pub-category").value = r.category_leaf_id;
+      }
+      showToast("¡Anuncio rellenado con IA! Revisa el precio y publica ✨", 3800);
+    } else {
+      showToast(data.error || "Configura tu clave Gemini en Ajustes", 4500);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ Rellenar anuncio con IA desde la foto";
+  }
 });
 
 $("#publish-form").addEventListener("submit", async (e) => {

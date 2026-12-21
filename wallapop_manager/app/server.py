@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
 import urllib.error
 import urllib.request
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -32,12 +36,60 @@ from wallapop_mcp.config import (
 from wallapop_mcp.session import SessionError, build_client, session_info
 
 STATIC_DIR = Path(__file__).parent / "static"
+DATA_DIR = Path(os.environ.get("DATA_DIR") or (Path.home() / ".config" / "wallapop-manager"))
+SETTINGS_PATH = DATA_DIR / "app_settings.json"
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+ENV_GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+ENV_NOTIFY_SERVICE = os.environ.get("NOTIFY_SERVICE", "").strip()
+ENV_POLL_MINUTES = int(os.environ.get("POLL_INTERVAL_MINUTES", "0") or "0")
+SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN", "").strip()
 HA_ADDON = os.environ.get("HA_ADDON", "0") == "1"
 AUTH_COOKIE_NAME = "wp_mgr_auth"
 _SIGNING_SECRET = (APP_PASSWORD or secrets.token_hex(32)).encode("utf-8")
 
+
+# --- Persistent runtime settings (saved in /data/app_settings.json) ---
+
+def _load_settings() -> dict[str, Any]:
+    try:
+        if SETTINGS_PATH.exists():
+            return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def _save_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    current = _load_settings()
+    current.update(updates)
+    SETTINGS_PATH.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    try:
+        os.chmod(SETTINGS_PATH, 0o600)
+    except Exception:
+        pass
+    return current
+
+
+def _gemini_key() -> str:
+    return (_load_settings().get("gemini_api_key") or ENV_GEMINI_KEY or "").strip()
+
+
+def _notify_service() -> str:
+    return (_load_settings().get("notify_service") or ENV_NOTIFY_SERVICE or "").strip()
+
+
+def _poll_minutes() -> int:
+    val = _load_settings().get("poll_interval_minutes")
+    if val is not None:
+        try:
+            return max(0, min(120, int(val)))
+        except Exception:
+            pass
+    return max(0, min(120, ENV_POLL_MINUTES))
+
+
+# --- Auth ---
 
 def _auth_token() -> str:
     return hmac.new(_SIGNING_SECRET, b"wallapop-manager-auth-v1", hashlib.sha256).hexdigest()
@@ -66,13 +118,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if (
             path == "/"
             or path.startswith("/static/")
-            or path in ("/manifest.json", "/api/auth/status", "/api/auth/login", "/api/auth/logout")
+            or path in ("/manifest.json", "/sw.js", "/api/auth/status", "/api/auth/login", "/api/auth/logout")
         ):
             return await call_next(request)
         if not _is_authenticated(request):
             return JSONResponse({"ok": False, "error": "No autorizado. Inicia sesión en la app."}, status_code=401)
         return await call_next(request)
 
+
+# --- Wallapop helpers ---
 
 def _get_client() -> Wallapop:
     client, _ = build_client(required=True)
@@ -106,6 +160,172 @@ def _extract_user_hash(client: Wallapop) -> str | None:
     return None
 
 
+# --- Gemini helper ---
+
+def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) -> tuple[dict[str, Any], int]:
+    key = _gemini_key()
+    if not key:
+        return {
+            "ok": False,
+            "error": "Configura tu clave de Gemini en la pestaña Sesión → Inteligencia Artificial.",
+        }, 400
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.5-flash:generateContent?key={key}"
+    )
+    payload: dict[str, Any] = {"contents": [{"parts": parts}]}
+    if expect_json:
+        payload["generationConfig"] = {"responseMimeType": "application/json"}
+    req_body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=req_body, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            text = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if expect_json:
+                clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
+                return {"ok": True, "result": json.loads(clean)}, 200
+            return {"ok": True, "text": text}, 200
+    except urllib.error.HTTPError as he:
+        detail = ""
+        try:
+            detail = he.read().decode("utf-8", "replace")[:200]
+        except Exception:
+            pass
+        return {"ok": False, "error": f"Error de Gemini (HTTP {he.code}): {detail or he.reason}"}, 502
+    except Exception as exc:
+        return {"ok": False, "error": f"Error de IA: {exc}"}, 500
+
+
+# --- Home Assistant Notification helper + Background Unread Watcher ---
+
+def _send_ha_notification_sync(title: str, message: str) -> tuple[bool, str]:
+    svc = _notify_service()
+    if not SUPERVISOR_TOKEN or not svc:
+        return False, "Notificaciones de Home Assistant no configuradas."
+    svc_clean = svc.replace("notify.", "", 1) if svc.startswith("notify.") else svc
+    url = f"http://supervisor/core/api/services/notify/{svc_clean}"
+    body = json.dumps(
+        {
+            "title": title,
+            "message": message,
+            "data": {"clickAction": "/7bc1c79c_wallapop_manager", "url": "/7bc1c79c_wallapop_manager"},
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return 200 <= r.status < 300, "Notificación enviada"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _list_ha_notify_services_sync() -> list[str]:
+    if not SUPERVISOR_TOKEN:
+        return []
+    req = urllib.request.Request(
+        "http://supervisor/core/api/services",
+        headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            services = json.loads(r.read().decode("utf-8"))
+            for dom in services:
+                if dom.get("domain") == "notify":
+                    return sorted(
+                        f"notify.{name}"
+                        for name in (dom.get("services") or {}).keys()
+                        if name not in ("persistent_notification", "send_message")
+                    )
+    except Exception:
+        pass
+    return []
+
+
+_last_seen_msg_ids: set[str] = set()
+_watcher_initialized = False
+
+
+def _poll_once_sync() -> None:
+    global _watcher_initialized
+    if not _notify_service() or not SUPERVISOR_TOKEN:
+        return
+    info = session_info()
+    if not info.get("logged_in"):
+        return
+    try:
+        client = _get_client()
+        resp = client.inbox()
+        if not resp.ok or not isinstance(resp.data, dict):
+            return
+        convs = resp.data.get("conversations", [])
+        current_ids: list[tuple[str, str, str, str]] = []
+        for c in convs[:20]:
+            msgs = (c.get("messages") or {}).get("messages") or []
+            if not msgs:
+                continue
+            last = msgs[0]
+            mid = str(last.get("id") or "")
+            if not mid:
+                continue
+            if not _watcher_initialized:
+                _last_seen_msg_ids.add(mid)
+                continue
+            if mid not in _last_seen_msg_ids and not last.get("from_self", False):
+                buyer = (c.get("with_user") or {}).get("name", "Comprador")
+                item_title = (c.get("item") or {}).get("title", "Wallapop")
+                text = last.get("text", "Nuevo mensaje")
+                current_ids.append((mid, buyer, item_title, text))
+            _last_seen_msg_ids.add(mid)
+        _watcher_initialized = True
+        for _, buyer, item_title, text in current_ids[:3]:
+            _send_ha_notification_sync(
+                f"Wallapop · {buyer}",
+                f"{item_title}: {text[:140]}",
+            )
+    except Exception:
+        pass
+
+
+async def _background_watcher() -> None:
+    while True:
+        mins = _poll_minutes()
+        if mins > 0:
+            await anyio.to_thread.run_sync(_poll_once_sync)
+            await asyncio.sleep(max(60, mins * 60))
+        else:
+            await asyncio.sleep(30)
+
+
+@asynccontextmanager
+async def lifespan(app: Starlette):
+    task = asyncio.create_task(_background_watcher())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 # --- Static / PWA ---
 
 async def index_page(request: Request) -> Response:
@@ -114,6 +334,10 @@ async def index_page(request: Request) -> Response:
 
 async def manifest_json(request: Request) -> Response:
     return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+
+
+async def sw_js(request: Request) -> Response:
+    return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
 
 
 # --- App Auth (for standalone PWA) ---
@@ -153,7 +377,7 @@ async def api_auth_logout(request: Request) -> JSONResponse:
     return resp
 
 
-# --- Wallapop Status & Session ---
+# --- Wallapop Status, Settings & Session ---
 
 async def api_status(request: Request) -> JSONResponse:
     def _run():
@@ -173,16 +397,68 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
+            "version": "1.1.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
             "expiry": info.get("expiry"),
             "unread_count": unread,
             "user_hash": user_hash,
-            "ai_enabled": bool(GEMINI_API_KEY),
+            "ai_enabled": bool(_gemini_key()),
+            "ha_notify_available": bool(SUPERVISOR_TOKEN),
+            "notify_service": _notify_service(),
+            "poll_interval_minutes": _poll_minutes(),
         }
 
     return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_settings_get(request: Request) -> JSONResponse:
+    def _run():
+        return {
+            "ok": True,
+            "ai_enabled": bool(_gemini_key()),
+            "notify_service": _notify_service(),
+            "poll_interval_minutes": _poll_minutes(),
+            "notify_services": _list_ha_notify_services_sync(),
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_settings_save(request: Request) -> JSONResponse:
+    body = await request.json()
+    updates: dict[str, Any] = {}
+    if "gemini_api_key" in body:
+        val = str(body["gemini_api_key"] or "").strip()
+        if val != "********":
+            updates["gemini_api_key"] = val
+    if "notify_service" in body:
+        updates["notify_service"] = str(body["notify_service"] or "").strip()
+    if "poll_interval_minutes" in body:
+        try:
+            updates["poll_interval_minutes"] = max(0, min(120, int(body["poll_interval_minutes"] or 0)))
+        except Exception:
+            updates["poll_interval_minutes"] = 0
+
+    await anyio.to_thread.run_sync(_save_settings, updates)
+    return JSONResponse(
+        {
+            "ok": True,
+            "ai_enabled": bool(_gemini_key()),
+            "notify_service": _notify_service(),
+            "poll_interval_minutes": _poll_minutes(),
+        }
+    )
+
+
+async def api_notify_test(request: Request) -> JSONResponse:
+    ok, msg = await anyio.to_thread.run_sync(
+        _send_ha_notification_sync,
+        "Wallapop Manager",
+        "¡Prueba completada! Recibirás aquí los avisos de nuevos mensajes de Wallapop.",
+    )
+    return JSONResponse({"ok": ok, "message": msg}, status_code=(200 if ok else 400))
 
 
 async def api_session_cookies(request: Request) -> JSONResponse:
@@ -249,7 +525,7 @@ async def api_session_logout(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "message": "Sesión cerrada."})
 
 
-# --- Inbox & Chats ---
+# --- Inbox, Chats & Bulk Follow-Up ---
 
 async def api_inbox(request: Request) -> JSONResponse:
     def _run():
@@ -364,60 +640,138 @@ async def api_reply(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_bulk_reply(request: Request) -> JSONResponse:
+    body = await request.json()
+    conv_ids = body.get("conversation_ids") or []
+    message = str(body.get("message", "")).strip()
+    if not conv_ids or not message:
+        return JSONResponse({"ok": False, "error": "Selecciona al menos un chat y escribe un mensaje."}, status_code=400)
+
+    def _run():
+        client = _get_client()
+        sent = 0
+        failed = []
+        for cid in conv_ids[:15]:
+            try:
+                resp = client.reply_to_conversation(str(cid), message)
+                if resp.ok:
+                    sent += 1
+                else:
+                    failed.append({"id": cid, "error": resp.error_reason or f"HTTP {resp.status}"})
+            except Exception as exc:
+                failed.append({"id": cid, "error": str(exc)})
+        return {"ok": sent > 0, "sent": sent, "failed": failed}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+# --- AI Endpoints ---
+
+_TONE_PROMPTS = {
+    "amable": "Tono cercano, amable y natural.",
+    "seguimiento": "Haz un seguimiento corto y educado preguntando si sigue interesado/a en el artículo.",
+    "firme": "Rechaza rebajas excesivas con educación, defendiendo que el precio ya está muy ajustado.",
+    "quedada": "Propón quedar en persona o hacer envío por Wallapop de forma práctica y rápida.",
+}
+
+_LOCAL_FALLBACKS = {
+    "amable": "¡Hola! Sí, sigue disponible. Cualquier duda me dices 😊",
+    "seguimiento": "¡Hola! Qué tal, ¿al final sigues interesado/a en {item}? Sigue disponible, cualquier cosa me dices 😊",
+    "firme": "¡Hola! Lo siento pero el precio ya está muy ajustado y no puedo bajarlo tanto. Si te encaja así me dices 😊",
+    "quedada": "¡Perfecto! Podemos quedar en persona o si prefieres te lo puedo enviar por Wallapop. ¿Cómo te viene mejor? 👌",
+}
+
+
 async def api_ai_suggest(request: Request) -> JSONResponse:
-    if not GEMINI_API_KEY:
-        return JSONResponse(
-            {"ok": False, "error": "Añade tu gemini_api_key en las opciones del add-on para usar sugerencias IA."},
-            status_code=400,
-        )
     body = await request.json()
     item_title = str(body.get("item_title", "el artículo"))
     item_price = body.get("item_price", "")
     buyer_name = str(body.get("buyer_name", "el comprador"))
+    tone = str(body.get("tone", "amable")).strip().lower()
     instruction = str(body.get("instruction", "")).strip()
     messages = body.get("messages", [])[-10:]
+
+    if not _gemini_key():
+        tpl = _LOCAL_FALLBACKS.get(tone, _LOCAL_FALLBACKS["amable"])
+        return JSONResponse(
+            {
+                "ok": True,
+                "suggestion": tpl.format(item=item_title),
+                "mode": "template",
+            }
+        )
 
     transcript = "\n".join(
         f"{'Yo' if m.get('from_self') else buyer_name}: {m.get('text', '')}"
         for m in messages
         if m.get("text")
     )
+    tone_desc = _TONE_PROMPTS.get(tone, _TONE_PROMPTS["amable"])
     prompt = (
         f"Eres el vendedor de '{item_title}' ({item_price} €) en Wallapop (España). "
-        "Redacta una respuesta corta, natural, amable y directa en español (castellano), "
-        "sin comillas ni explicaciones, lista para enviar por el chat.\n"
+        f"{tone_desc} "
+        "Redacta una respuesta corta (1-2 frases), natural y lista para enviar en español de España, "
+        "sin comillas ni explicaciones.\n"
     )
     if instruction:
-        prompt += f"Instrucción del vendedor: {instruction}\n"
-    prompt += f"\nÚltimos mensajes del chat:\n{transcript}\n\nRespuesta:"
+        prompt += f"Instrucción adicional: {instruction}\n"
+    prompt += f"\nÚltimos mensajes:\n{transcript}\n\nRespuesta:"
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], False)
+    if payload.get("ok"):
+        return JSONResponse({"ok": True, "suggestion": payload["text"], "mode": "ai"})
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_describe_photo(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("photo")
+    hint = str(form.get("hint", "")).strip()
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Adjunta primero una foto."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+    mime = getattr(upload, "content_type", None) or "image/jpeg"
+    b64 = base64.b64encode(raw).decode("ascii")
+
+    prompt = (
+        "Analiza esta foto de un artículo que quiero vender en Wallapop España. "
+        "Devuelve EXCLUSIVAMENTE un objeto JSON con estas claves exactas:\n"
+        "- title: título atractivo y claro en español (MÁXIMO 48 caracteres)\n"
+        "- description: descripción vendedora, honesta y estructurada en español (3-5 líneas)\n"
+        "- price: número entero sugerido en euros (precio realista de segunda mano en España)\n"
+        "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
+        "- category_leaf_id: uno de ['10088', '12465', '12467', '12461', '24200', '12545', '12463', '12464', '12466']\n"
     )
+    if hint:
+        prompt += f"Nota del vendedor: {hint}\n"
 
-    def _call_gemini():
-        req_body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=req_body, headers={"Content-Type": "application/json"}, method="POST"
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                suggestion = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                    .strip()
-                )
-                return {"ok": True, "suggestion": suggestion}, 200
-        except urllib.error.HTTPError as he:
-            return {"ok": False, "error": f"Error de Gemini (HTTP {he.code})"}, 502
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}, 500
+    parts = [
+        {"text": prompt},
+        {"inlineData": {"mimeType": mime, "data": b64}},
+    ]
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, parts, True)
+    return JSONResponse(payload, status_code=status)
 
-    payload, status = await anyio.to_thread.run_sync(_call_gemini)
+
+async def api_ai_improve_item(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title", "")).strip()
+    description = str(body.get("description", "")).strip()
+    price = body.get("price", "")
+
+    prompt = (
+        "Mejora este anuncio de Wallapop España para atraer más compradores y responder dudas habituales. "
+        "Devuelve EXCLUSIVAMENTE JSON con:\n"
+        "- title: título optimizado en español (MÁXIMO 48 caracteres)\n"
+        "- description: descripción clara, persuasiva y natural en español (sin inventar datos falsos)\n\n"
+        f"Título actual: {title}\n"
+        f"Precio actual: {price} €\n"
+        f"Descripción actual: {description}\n"
+    )
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], True)
     return JSONResponse(payload, status_code=status)
 
 
@@ -430,7 +784,7 @@ async def api_items(request: Request) -> JSONResponse:
             user_hash = _extract_user_hash(client)
             items_out = []
             if user_hash:
-                raw_items = client.seller_items(user_hash, pages=2, max_items=60)
+                raw_items = client.seller_items(user_hash, pages=3, max_items=100)
                 for it in raw_items:
                     imgs = getattr(it, "images", None) or []
                     img_url = ""
@@ -447,7 +801,7 @@ async def api_items(request: Request) -> JSONResponse:
                             "id": getattr(it, "id", None) or getattr(it, "item_id", ""),
                             "title": getattr(it, "title", ""),
                             "description": getattr(it, "description", ""),
-                            "price": getattr(it, "price", 0),
+                            "price": float(getattr(it, "price", 0) or 0),
                             "currency": getattr(it, "currency", "EUR"),
                             "reserved": bool(getattr(it, "reserved", False)),
                             "sold": bool(getattr(it, "sold", False)),
@@ -457,7 +811,21 @@ async def api_items(request: Request) -> JSONResponse:
                             "condition": getattr(it, "condition", ""),
                         }
                     )
-            return {"ok": True, "items": items_out}, 200
+            active = [i for i in items_out if not i["sold"] and not i["reserved"]]
+            reserved = [i for i in items_out if i["reserved"] and not i["sold"]]
+            sold = [i for i in items_out if i["sold"]]
+            total_value = round(sum(i["price"] for i in active) + sum(i["price"] for i in reserved), 2)
+            return {
+                "ok": True,
+                "items": items_out,
+                "stats": {
+                    "total": len(items_out),
+                    "active": len(active),
+                    "reserved": len(reserved),
+                    "sold": len(sold),
+                    "total_value": total_value,
+                },
+            }, 200
         except SessionError as exc:
             return {"ok": False, "error": str(exc)}, 401
         except Exception as exc:
@@ -599,10 +967,14 @@ async def api_publish_item(request: Request) -> JSONResponse:
 routes = [
     Route("/", index_page),
     Route("/manifest.json", manifest_json),
+    Route("/sw.js", sw_js),
     Route("/api/auth/status", api_auth_status),
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/status", api_status),
+    Route("/api/settings", api_settings_get),
+    Route("/api/settings", api_settings_save, methods=["POST"]),
+    Route("/api/notify/test", api_notify_test, methods=["POST"]),
     Route("/api/session/cookies", api_session_cookies, methods=["POST"]),
     Route("/api/session/login", api_session_login, methods=["POST"]),
     Route("/api/session/logout", api_session_logout, methods=["POST"]),
@@ -610,6 +982,9 @@ routes = [
     Route("/api/conversations/{conv_id}", api_conversation),
     Route("/api/conversations/{conv_id}/reply", api_reply, methods=["POST"]),
     Route("/api/conversations/{conv_id}/ai-suggest", api_ai_suggest, methods=["POST"]),
+    Route("/api/inbox/bulk-reply", api_bulk_reply, methods=["POST"]),
+    Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
+    Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/items", api_items),
     Route("/api/items/publish", api_publish_item, methods=["POST"]),
     Route("/api/items/{item_id}", api_edit_item, methods=["PUT"]),
@@ -618,5 +993,5 @@ routes = [
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
 ]
 
-app = Starlette(routes=routes)
+app = Starlette(routes=routes, lifespan=lifespan)
 app.add_middleware(AuthMiddleware)
