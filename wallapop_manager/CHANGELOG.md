@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 1.2.2
+- **Descripciones IA mucho más completas y visuales:** estructura con puntos e iconos (✨, ✅, 📦, 💬) y cierre cercano tanto al publicar desde foto como al mejorar anuncios.
+- **Botón Cancelar** en la pantalla de publicar para descartar el borrador y limpiar fotos/campos.
+- Cache-busting en assets para ver siempre los cambios al instante.
+
 ## 1.2.1
 - Añadido el tramo **Pequeño (0–1 kg · envío más barato)** como opción por defecto al publicar.
 - La IA ahora estima también el tamaño de paquete más barato para el artículo y se oculta el selector si se desactiva el envío.

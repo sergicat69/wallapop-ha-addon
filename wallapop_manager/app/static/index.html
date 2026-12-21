@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="./static/icon.svg" />
   <link rel="apple-touch-icon" href="./static/icon.svg" />
   <title>Wallapop Manager</title>
-  <link rel="stylesheet" href="./static/style.css" />
+  <link rel="stylesheet" href="./static/style.css?v=1.2.2" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/icon.svg" alt="" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop <span class="ver-tag">v1.2</span></div>
+          <div class="brand-title">Wallapop <span class="ver-tag">v1.2.2</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -135,7 +135,7 @@
 
           <label class="field">
             <span>Descripción</span>
-            <textarea id="pub-description" rows="4" placeholder="Describe el estado, medidas, accesorios incluidos..."></textarea>
+            <textarea id="pub-description" rows="7" placeholder="Describe el estado, medidas, accesorios incluidos..."></textarea>
           </label>
 
           <div class="row-2">
@@ -156,7 +156,10 @@
             </label>
           </div>
 
-          <button id="btn-publish" type="submit" class="btn btn-primary btn-full">Publicar en Wallapop</button>
+          <div class="row-2">
+            <button id="btn-cancel-publish" type="button" class="btn btn-danger">Cancelar</button>
+            <button id="btn-publish" type="submit" class="btn btn-primary">Publicar en Wallapop</button>
+          </div>
         </form>
       </section>
 
@@ -322,6 +325,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js"></script>
+  <script src="./static/app.js?v=1.2.2"></script>
 </body>
 </html>

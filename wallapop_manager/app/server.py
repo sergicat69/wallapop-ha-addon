@@ -415,7 +415,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.2.1",
+            "version": "1.2.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -800,7 +800,11 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
         "(usa EXCLUSIVAMENTE IDs numéricos de esa lista).\n"
         "Devuelve EXCLUSIVAMENTE un objeto JSON con estas claves exactas:\n"
         "- title: título atractivo y claro en español (MÁXIMO 48 caracteres)\n"
-        "- description: descripción vendedora, honesta y estructurada en español (3-5 líneas)\n"
+        "- description: descripción completa, cuidada y muy vendedora para Wallapop España, usando saltos de línea e iconos/emojis de forma limpia y ordenada (sin exagerar). Estructura recomendada:\n"
+        "  1) Frase inicial llamativa describiendo el producto.\n"
+        "  2) Lista con iconos (✨, 🎨, ✅, 📦) con detalles visibles (diseño, materiales/colores, usos ideales, estado).\n"
+        "  3) Cierre cercano indicando envío rápido o recogida en mano y 'Cualquier duda pregúntame sin compromiso 😊'.\n"
+        "  No inventes medidas ni marcas que no se vean en la foto.\n"
         "- price: número entero sugerido en euros (precio realista de segunda mano en España)\n"
         "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
         "- category_leaf_id: string con el ID numérico exacto de la categoría hoja más precisa\n"
@@ -842,10 +846,12 @@ async def api_ai_improve_item(request: Request) -> JSONResponse:
     price = body.get("price", "")
 
     prompt = (
-        "Mejora este anuncio de Wallapop España para atraer más compradores y responder dudas habituales. "
+        "Mejora este anuncio de Wallapop España para hacerlo mucho más atractivo, completo y fácil de leer, "
+        "usando saltos de línea e iconos/emojis con buen gusto (✨, ✅, 📦, 💬). "
+        "Incluye una frase gancho, puntos clave con iconos y un cierre cercano (sin inventar datos falsos).\n"
         "Devuelve EXCLUSIVAMENTE JSON con:\n"
         "- title: título optimizado en español (MÁXIMO 48 caracteres)\n"
-        "- description: descripción clara, persuasiva y natural en español (sin inventar datos falsos)\n\n"
+        "- description: descripción mejorada y bien estructurada en español\n\n"
         f"Título actual: {title}\n"
         f"Precio actual: {price} €\n"
         f"Descripción actual: {description}\n"

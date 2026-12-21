@@ -702,6 +702,27 @@ $("#btn-ai-photo").addEventListener("click", async () => {
   }
 });
 
+function resetPublishForm() {
+  $("#publish-form").reset();
+  $("#pub-previews").innerHTML = "";
+  $("#pub-cat-search").value = "";
+  $("#pub-cat-results").classList.add("hidden");
+  $("#pub-cat-ai-chips").classList.add("hidden");
+  $("#pub-cat-ai-chips").innerHTML = "";
+  $("#pub-weight-wrap").classList.remove("hidden");
+  selectCategory("10088", "Otros / General");
+}
+
+$("#btn-cancel-publish").addEventListener("click", () => {
+  const hasContent =
+    $("#pub-title").value.trim() ||
+    $("#pub-description").value.trim() ||
+    ($("#pub-photos").files && $("#pub-photos").files.length > 0);
+  if (hasContent && !confirm("¿Descartar este borrador de anuncio?")) return;
+  resetPublishForm();
+  showToast("Borrador cancelado");
+});
+
 $("#publish-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("#btn-publish");
@@ -721,10 +742,7 @@ $("#publish-form").addEventListener("submit", async (e) => {
     const data = await api("items/publish", { method: "POST", body: fd });
     if (data.ok) {
       showToast("¡Artículo publicado en Wallapop! 🎉");
-      $("#publish-form").reset();
-      $("#pub-previews").innerHTML = "";
-      $("#pub-cat-ai-chips").classList.add("hidden");
-      selectCategory("10088", "Otros / General");
+      resetPublishForm();
       state.items = [];
       switchTab("items");
     } else {
