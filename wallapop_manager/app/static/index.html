@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="./static/icon.svg" />
   <link rel="apple-touch-icon" href="./static/icon.svg" />
   <title>Wallapop Manager</title>
-  <link rel="stylesheet" href="./static/style.css?v=1.3.0" />
+  <link rel="stylesheet" href="./static/style.css?v=1.3.1" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/icon.svg" alt="" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop <span class="ver-tag">v1.3</span></div>
+          <div class="brand-title">Wallapop <span class="ver-tag">v1.3.1</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -49,7 +49,7 @@
       <!-- TAB: CHATS -->
       <section id="tab-chats" class="tab-panel active">
         <div class="toolbar">
-          <input id="chat-search" type="search" placeholder="Buscar por artículo o usuario..." />
+          <input id="chat-search" name="wp_chat_q" type="search" placeholder="Buscar por artículo o usuario..." autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" />
           <button id="btn-open-bulk" class="btn btn-secondary btn-sm" title="Seguimiento masivo">📣</button>
         </div>
         <div class="filter-pills" id="chat-filters">
@@ -70,7 +70,7 @@
           <div class="stat-box accent"><strong id="st-value">0 €</strong><span>En venta</span></div>
         </div>
         <div class="toolbar">
-          <input id="item-search" type="search" placeholder="Filtrar mis anuncios..." />
+          <input id="item-search" name="wp_item_q" type="search" placeholder="Filtrar mis anuncios..." autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" />
           <select id="item-sort" class="sort-select" aria-label="Ordenar">
             <option value="default">Recientes</option>
             <option value="price_desc">Precio ↓</option>
@@ -127,7 +127,7 @@
 
           <div class="field">
             <span>Categoría oficial de Wallapop</span>
-            <input id="pub-cat-search" type="search" placeholder="Buscar entre las 859 categorías (ej. baño, organizadores)..." />
+            <input id="pub-cat-search" name="wp_cat_q" type="search" placeholder="Buscar entre las 859 categorías (ej. baño, organizadores)..." autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" />
             <input type="hidden" id="pub-category" value="10088" />
             <div id="pub-cat-selected" class="cat-selected">Otros / General (10088)</div>
             <div id="pub-cat-ai-chips" class="cat-chips hidden"></div>
@@ -177,7 +177,7 @@
           <p class="muted small">
             Activa la creación de anuncios desde fotos, mejora de textos y respuestas inteligentes en chats. Puedes sacar una clave gratuita en <code>aistudio.google.com</code>.
           </p>
-          <input id="set-gemini-key" type="password" placeholder="AIza... (clave API de Gemini)" />
+          <input id="set-gemini-key" name="wp_gemini_api_key" type="password" autocomplete="new-password" placeholder="AIza... (clave API de Gemini)" />
 
           <div class="divider"></div>
           <h3>🤖 Auto-piloto IA en chats</h3>
@@ -242,8 +242,8 @@
 
         <div class="card form-stack">
           <h3>Conectar con email y contraseña</h3>
-          <input id="wp-email" type="email" placeholder="tu@email.com" />
-          <input id="wp-pass" type="password" placeholder="Contraseña de Wallapop" />
+          <input id="wp-email" name="wp_wallapop_email" type="email" autocomplete="off" placeholder="tu@email.com" />
+          <input id="wp-pass" name="wp_wallapop_pass" type="password" autocomplete="new-password" placeholder="Contraseña de Wallapop" />
           <button id="btn-login-wp" class="btn btn-secondary btn-full">Iniciar sesión</button>
         </div>
       </section>
@@ -355,6 +355,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=1.3.0"></script>
+  <script src="./static/app.js?v=1.3.1"></script>
 </body>
 </html>

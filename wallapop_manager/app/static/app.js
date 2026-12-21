@@ -932,6 +932,8 @@ async function bootApp() {
     return;
   }
   showApp();
+  $("#chat-search").value = "";
+  $("#item-search").value = "";
   const ok = await loadStatus();
   if (ok) {
     loadInbox();

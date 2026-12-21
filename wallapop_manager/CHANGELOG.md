@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 1.3.1
+- Corregido el autocompletado de Chrome que rellenaba el buscador de chats con el usuario de Home Assistant.
+
 ## 1.3.0
 - **🤖 Auto-piloto IA inteligente para chats:** responde automáticamente cuando está 100 % seguro según el anuncio y tus reglas, dice *"Déjame que lo mire y te confirmo"* (o queda en silencio según prefieras) ante dudas físicas y escala regateos/temas delicados con aviso push en Home Assistant.
 - **📋 Registro de actividad IA** y memoria anti-repetición para no contestar chats antiguos ni duplicar respuestas.
