@@ -8,7 +8,9 @@ const state = {
   activeItem: null,
   chatFilter: "all",
   itemFilter: "all",
+  sendingReply: false,
   aiEnabled: false,
+  autoReplyEnabled: false,
   loggedIn: false,
 };
 
@@ -106,7 +108,9 @@ async function loadStatus() {
   const data = await api("status");
   state.loggedIn = Boolean(data.logged_in && data.verified);
   state.aiEnabled = Boolean(data.ai_enabled);
+  state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
   $("#ai-pill").classList.toggle("hidden", !state.aiEnabled);
+  $("#auto-pill").classList.toggle("hidden", !state.autoReplyEnabled);
   $("#btn-logout-wp").classList.toggle("hidden", !data.logged_in);
 
   if (data.logged_in && data.verified) {
@@ -130,6 +134,34 @@ async function loadSettings() {
   const data = await api("settings");
   if (!data.ok) return;
   $("#set-gemini-key").value = data.ai_enabled ? "********" : "";
+  $("#set-auto-reply").checked = Boolean(data.auto_reply_enabled);
+  $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
+  $("#set-seller-rules").value = data.seller_rules || "";
+
+  const logCard = $("#autoreply-log-card");
+  const logs = data.auto_reply_logs || [];
+  if (logs.length) {
+    logCard.classList.remove("hidden");
+    $("#autoreply-logs").innerHTML = logs
+      .map((l) => {
+        const badge =
+          l.decision === "reply"
+            ? "🤖 Respondido"
+            : l.decision === "check_and_confirm"
+              ? "⚠️ Pendiente confirmar"
+              : "🔔 Escalado a ti";
+        return `
+          <div class="log-row">
+            <div><strong>${escapeHtml(badge)}</strong> · ${escapeHtml(l.buyer)} (${escapeHtml(l.item)}) · ${formatTime(l.ts)}</div>
+            <div class="muted">Comprador: «${escapeHtml(l.incoming)}»</div>
+            ${l.reply_sent ? `<div class="log-reply">Enviado: «${escapeHtml(l.reply_sent)}»</div>` : `<div class="log-warn">${escapeHtml(l.summary || "Sin respuesta automática")}</div>`}
+          </div>`;
+      })
+      .join("");
+  } else {
+    logCard.classList.add("hidden");
+  }
+
   const notifyBox = $("#ha-notify-box");
   if (data.notify_services && data.notify_services.length) {
     notifyBox.classList.remove("hidden");
@@ -147,6 +179,9 @@ async function loadSettings() {
 $("#btn-save-settings").addEventListener("click", async () => {
   const payload = {
     gemini_api_key: $("#set-gemini-key").value.trim(),
+    auto_reply_enabled: $("#set-auto-reply").checked,
+    auto_reply_uncertain_mode: $("#set-uncertain-mode").value,
+    seller_rules: $("#set-seller-rules").value.trim(),
   };
   if (!$("#ha-notify-box").classList.contains("hidden")) {
     payload.notify_service = $("#set-notify-service").value;
@@ -158,11 +193,34 @@ $("#btn-save-settings").addEventListener("click", async () => {
     body: JSON.stringify(payload),
   });
   if (data.ok) {
-    showToast("Ajustes de IA y avisos guardados ✓");
+    showToast("Ajustes de IA, auto-piloto y avisos guardados ✓");
     loadStatus();
     loadSettings();
   } else {
     showToast(data.error || "Error guardando ajustes");
+  }
+});
+
+$("#btn-run-autoreply").addEventListener("click", async () => {
+  const btn = $("#btn-run-autoreply");
+  btn.disabled = true;
+  btn.textContent = "Comprobando...";
+  try {
+    const data = await api("autoreply/run", { method: "POST" });
+    if (data.ok) {
+      if (data.seeded) {
+        showToast("Memoria inicializada con tus chats actuales ✓ (solo responderá a mensajes nuevos)", 4000);
+      } else {
+        const n = (data.actions || []).length;
+        showToast(n ? `Auto-piloto procesó ${n} mensaje(s) nuevo(s) ✓` : "Sin mensajes nuevos pendientes ✓");
+      }
+      loadSettings();
+    } else {
+      showToast(data.error || "Error comprobando chats");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "⚡ Comprobar chats nuevos ahora";
   }
 });
 
@@ -264,7 +322,23 @@ async function openChat(convId) {
 
 function renderMessages() {
   const box = $("#chat-messages");
-  box.innerHTML = state.activeMessages
+  const seenIds = new Set();
+  const deduped = [];
+  for (const m of state.activeMessages) {
+    if (m.id && seenIds.has(m.id)) continue;
+    if (m.id) seenIds.add(m.id);
+    const prev = deduped[deduped.length - 1];
+    if (
+      prev &&
+      prev.from_self === m.from_self &&
+      prev.text === m.text &&
+      Math.abs((m.timestamp || 0) - (prev.timestamp || 0)) < 5000
+    ) {
+      continue;
+    }
+    deduped.push(m);
+  }
+  box.innerHTML = deduped
     .map((m) => {
       const cls = m.type !== "text" ? "sys" : m.from_self ? "me" : "them";
       return `<div class="bubble ${cls}">${escapeHtml(m.text)}</div>`;
@@ -321,11 +395,14 @@ $$(".quick-replies .chip[data-ai-tone]").forEach((chip) => {
 
 $("#reply-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.activeConv) return;
+  if (!state.activeConv || state.sendingReply) return;
   const input = $("#reply-input");
+  const sendBtn = $("#btn-send-reply");
   const text = input.value.trim();
   if (!text) return;
+  state.sendingReply = true;
   input.disabled = true;
+  sendBtn.disabled = true;
   try {
     const data = await api(`conversations/${encodeURIComponent(state.activeConv.id)}/reply`, {
       method: "POST",
@@ -333,7 +410,13 @@ $("#reply-form").addEventListener("submit", async (e) => {
       body: JSON.stringify({ message: text }),
     });
     if (data.ok) {
-      state.activeMessages.push({ text, from_self: true, type: "text", timestamp: Date.now() });
+      state.activeMessages.push({
+        id: `local-${Date.now()}`,
+        text,
+        from_self: true,
+        type: "text",
+        timestamp: Date.now(),
+      });
       renderMessages();
       input.value = "";
       showToast("Mensaje enviado ✓");
@@ -341,7 +424,9 @@ $("#reply-form").addEventListener("submit", async (e) => {
       showToast(data.error || "Error enviando mensaje");
     }
   } finally {
+    state.sendingReply = false;
     input.disabled = false;
+    sendBtn.disabled = false;
     input.focus();
   }
 });

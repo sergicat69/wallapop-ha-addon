@@ -39,6 +39,7 @@ from wallapop_mcp.session import SessionError, build_client, session_info
 STATIC_DIR = Path(__file__).parent / "static"
 DATA_DIR = Path(os.environ.get("DATA_DIR") or (Path.home() / ".config" / "wallapop-manager"))
 SETTINGS_PATH = DATA_DIR / "app_settings.json"
+AUTOREPLY_STATE_PATH = DATA_DIR / "auto_reply_state.json"
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 ENV_GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 ENV_NOTIFY_SERVICE = os.environ.get("NOTIFY_SERVICE", "").strip()
@@ -88,6 +89,39 @@ def _poll_minutes() -> int:
         except Exception:
             pass
     return max(0, min(120, ENV_POLL_MINUTES))
+
+
+def _auto_reply_enabled() -> bool:
+    return bool(_load_settings().get("auto_reply_enabled", False))
+
+
+def _auto_reply_uncertain_mode() -> str:
+    mode = str(_load_settings().get("auto_reply_uncertain_mode") or "check_and_confirm").strip()
+    return mode if mode in ("check_and_confirm", "silent") else "check_and_confirm"
+
+
+def _seller_rules() -> str:
+    default_rules = (
+        "Recogida en mano en Santa Perpètua de Mogoda y también hago envíos por Wallapop. "
+        "Precios bastante ajustados: no aceptar rebajas fuertes sin consultarme."
+    )
+    return str(_load_settings().get("seller_rules") or default_rules).strip()
+
+
+def _load_autoreply_state() -> dict[str, Any]:
+    try:
+        if AUTOREPLY_STATE_PATH.exists():
+            return json.loads(AUTOREPLY_STATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {"initialized": False, "processed_ids": [], "logs": []}
+
+
+def _save_autoreply_state(st: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    st["processed_ids"] = list(dict.fromkeys(st.get("processed_ids") or []))[-500:]
+    st["logs"] = (st.get("logs") or [])[:40]
+    AUTOREPLY_STATE_PATH.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 # --- Auth ---
@@ -276,57 +310,175 @@ def _list_ha_notify_services_sync() -> list[str]:
     return []
 
 
-_last_seen_msg_ids: set[str] = set()
-_watcher_initialized = False
+def _decide_auto_reply_sync(
+    item_title: str,
+    item_price: Any,
+    item_description: str,
+    buyer_name: str,
+    messages: list[dict[str, Any]],
+) -> dict[str, Any]:
+    transcript = "\n".join(
+        f"{'Yo (vendedor)' if m.get('from_self') else buyer_name}: {m.get('text', '')}"
+        for m in messages[-8:]
+        if m.get("text")
+    )
+    rules = _seller_rules()
+    prompt = (
+        "Eres el asistente de un vendedor particular en Wallapop España. "
+        "Analiza el último mensaje del comprador y decide qué hacer.\n\n"
+        f"Artículo: {item_title} ({item_price} €)\n"
+        f"Descripción del anuncio: {item_description or '(no disponible)'}\n"
+        f"Reglas del vendedor: {rules}\n\n"
+        f"Conversación reciente:\n{transcript}\n\n"
+        "Clasifica en EXACTAMENTE uno de estos 3 valores para 'decision':\n"
+        "1. 'reply': SOLO si estás 100% seguro de la respuesta según el anuncio o las reglas del vendedor "
+        "(por ejemplo: sigue disponible, sí hago envíos, se recoge en la ciudad indicada, o un dato que aparece explícitamente en la descripción).\n"
+        "2. 'check_and_confirm': Si el comprador pregunta un detalle físico, de estado, medidas, piezas o accesorios concretos "
+        "(como si incluye monedas, cables, caja, medidas exactas, etc.) que NO está seguro en la descripción y requiere que el vendedor lo revise en casa.\n"
+        "3. 'escalate': Si es una oferta/regateo de precio, queja, petición de WhatsApp/pago externo, conversación ambigua o cualquier cosa delicada.\n\n"
+        "Devuelve EXCLUSIVAMENTE un JSON con:\n"
+        "- decision: 'reply' | 'check_and_confirm' | 'escalate'\n"
+        "- reply_text: texto corto, natural y cercano en español de España (1-2 frases, sin comillas). "
+        "Para 'check_and_confirm', di algo natural como '¡Hola! Déjame que lo mire bien en casa y te confirmo enseguida 😊'. "
+        "Para 'escalate', deja cadena vacía.\n"
+        "- summary: resumen de 1 frase en español de qué pregunta el comprador.\n"
+    )
+    payload, _ = _call_gemini_sync([{"text": prompt}], expect_json=True)
+    if payload.get("ok") and isinstance(payload.get("result"), dict):
+        return payload["result"]
+    return {"decision": "escalate", "reply_text": "", "summary": payload.get("error", "Error IA")}
 
 
-def _poll_once_sync() -> None:
-    global _watcher_initialized
-    if not _notify_service() or not SUPERVISOR_TOKEN:
-        return
+def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
+    auto_on = _auto_reply_enabled()
+    notify_on = bool(_notify_service() and SUPERVISOR_TOKEN)
+    if not auto_on and not notify_on and not force_check:
+        return {"ok": True, "checked": 0, "actions": []}
     info = session_info()
     if not info.get("logged_in"):
-        return
+        return {"ok": False, "error": "Sin sesión de Wallapop"}
+
+    st = _load_autoreply_state()
+    processed = set(st.get("processed_ids") or [])
+    initialized = bool(st.get("initialized"))
+    actions: list[dict[str, Any]] = []
+
     try:
         client = _get_client()
         resp = client.inbox()
         if not resp.ok or not isinstance(resp.data, dict):
-            return
+            return {"ok": False, "error": resp.error_reason or f"HTTP {resp.status}"}
         convs = resp.data.get("conversations", [])
-        current_ids: list[tuple[str, str, str, str]] = []
+
+        # First run seeds existing messages so we never spam old chats
+        if not initialized:
+            for c in convs[:30]:
+                msgs = (c.get("messages") or {}).get("messages") or []
+                if msgs and msgs[0].get("id"):
+                    processed.add(str(msgs[0]["id"]))
+            st["initialized"] = True
+            st["processed_ids"] = list(processed)
+            _save_autoreply_state(st)
+            return {"ok": True, "checked": len(convs[:30]), "seeded": True, "actions": []}
+
+        uncertain_mode = _auto_reply_uncertain_mode()
+
         for c in convs[:20]:
             msgs = (c.get("messages") or {}).get("messages") or []
             if not msgs:
                 continue
             last = msgs[0]
             mid = str(last.get("id") or "")
-            if not mid:
+            if not mid or mid in processed:
                 continue
-            if not _watcher_initialized:
-                _last_seen_msg_ids.add(mid)
+            processed.add(mid)
+
+            # Ignore our own messages or system events
+            if last.get("from_self", False) or last.get("type", "text") != "text":
                 continue
-            if mid not in _last_seen_msg_ids and not last.get("from_self", False):
-                buyer = (c.get("with_user") or {}).get("name", "Comprador")
-                item_title = (c.get("item") or {}).get("title", "Wallapop")
-                text = last.get("text", "Nuevo mensaje")
-                current_ids.append((mid, buyer, item_title, text))
-            _last_seen_msg_ids.add(mid)
-        _watcher_initialized = True
-        for _, buyer, item_title, text in current_ids[:3]:
-            _send_ha_notification_sync(
-                f"Wallapop · {buyer}",
-                f"{item_title}: {text[:140]}",
-            )
-    except Exception:
-        pass
+
+            item = c.get("item") or {}
+            if not item.get("is_mine") or item.get("status") not in ("published", "reserved"):
+                continue
+
+            conv_id = str(c.get("hash") or "")
+            buyer = (c.get("with_user") or {}).get("name", "Comprador")
+            item_title = item.get("title", "Artículo")
+            item_price = (item.get("price") or {}).get("amount", "")
+            incoming_text = str(last.get("text") or "").strip()
+
+            if auto_on and _gemini_key():
+                item_desc = ""
+                try:
+                    it_obj = client.item(str(item.get("hash") or ""), authed=False)
+                    item_desc = getattr(it_obj, "description", "") or ""
+                except Exception:
+                    pass
+
+                ordered_msgs = list(reversed(msgs[:8]))
+                dec = _decide_auto_reply_sync(item_title, item_price, item_desc, buyer, ordered_msgs)
+                decision = str(dec.get("decision") or "escalate").strip().lower()
+                reply_text = str(dec.get("reply_text") or "").strip()
+                summary = str(dec.get("summary") or incoming_text[:100]).strip()
+                sent_text = ""
+
+                if decision == "reply" and reply_text:
+                    r = client.reply_to_conversation(conv_id, reply_text)
+                    if r.ok:
+                        sent_text = reply_text
+                        if notify_on:
+                            _send_ha_notification_sync(
+                                f"🤖 IA respondió a {buyer}",
+                                f"{item_title}: «{reply_text[:120]}»",
+                            )
+                elif decision == "check_and_confirm":
+                    if uncertain_mode == "check_and_confirm" and reply_text:
+                        r = client.reply_to_conversation(conv_id, reply_text)
+                        if r.ok:
+                            sent_text = reply_text
+                    if notify_on:
+                        _send_ha_notification_sync(
+                            f"⚠️ Pendiente de confirmar · {buyer}",
+                            f"{item_title}: {summary[:140]}",
+                        )
+                else:
+                    if notify_on:
+                        _send_ha_notification_sync(
+                            f"💬 Wallapop (requiere tu respuesta) · {buyer}",
+                            f"{item_title}: {incoming_text[:140]}",
+                        )
+
+                entry = {
+                    "ts": int(time.time() * 1000),
+                    "buyer": buyer,
+                    "item": item_title,
+                    "incoming": incoming_text[:140],
+                    "decision": decision,
+                    "reply_sent": sent_text,
+                    "summary": summary,
+                }
+                st["logs"].insert(0, entry)
+                actions.append(entry)
+            elif notify_on:
+                _send_ha_notification_sync(
+                    f"💬 Wallapop · {buyer}",
+                    f"{item_title}: {incoming_text[:140]}",
+                )
+
+        st["processed_ids"] = list(processed)
+        _save_autoreply_state(st)
+        return {"ok": True, "checked": len(convs[:20]), "actions": actions}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 async def _background_watcher() -> None:
     while True:
         mins = _poll_minutes()
-        if mins > 0:
-            await anyio.to_thread.run_sync(_poll_once_sync)
-            await asyncio.sleep(max(60, mins * 60))
+        if mins > 0 or _auto_reply_enabled():
+            interval = mins if mins > 0 else 3
+            await anyio.to_thread.run_sync(_poll_once_sync, False)
+            await asyncio.sleep(max(60, interval * 60))
         else:
             await asyncio.sleep(30)
 
@@ -415,7 +567,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.2.2",
+            "version": "1.3.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -423,6 +575,7 @@ async def api_status(request: Request) -> JSONResponse:
             "unread_count": unread,
             "user_hash": user_hash,
             "ai_enabled": bool(_gemini_key()),
+            "auto_reply_enabled": _auto_reply_enabled(),
             "ha_notify_available": bool(SUPERVISOR_TOKEN),
             "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
@@ -433,9 +586,14 @@ async def api_status(request: Request) -> JSONResponse:
 
 async def api_settings_get(request: Request) -> JSONResponse:
     def _run():
+        st = _load_autoreply_state()
         return {
             "ok": True,
             "ai_enabled": bool(_gemini_key()),
+            "auto_reply_enabled": _auto_reply_enabled(),
+            "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
+            "seller_rules": _seller_rules(),
+            "auto_reply_logs": (st.get("logs") or [])[:15],
             "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
             "notify_services": _list_ha_notify_services_sync(),
@@ -451,6 +609,14 @@ async def api_settings_save(request: Request) -> JSONResponse:
         val = str(body["gemini_api_key"] or "").strip()
         if val != "********":
             updates["gemini_api_key"] = val
+    if "auto_reply_enabled" in body:
+        updates["auto_reply_enabled"] = bool(body["auto_reply_enabled"])
+    if "auto_reply_uncertain_mode" in body:
+        mode = str(body["auto_reply_uncertain_mode"] or "check_and_confirm").strip()
+        if mode in ("check_and_confirm", "silent"):
+            updates["auto_reply_uncertain_mode"] = mode
+    if "seller_rules" in body:
+        updates["seller_rules"] = str(body["seller_rules"] or "").strip()
     if "notify_service" in body:
         updates["notify_service"] = str(body["notify_service"] or "").strip()
     if "poll_interval_minutes" in body:
@@ -464,10 +630,16 @@ async def api_settings_save(request: Request) -> JSONResponse:
         {
             "ok": True,
             "ai_enabled": bool(_gemini_key()),
+            "auto_reply_enabled": _auto_reply_enabled(),
             "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
         }
     )
+
+
+async def api_autoreply_run_now(request: Request) -> JSONResponse:
+    res = await anyio.to_thread.run_sync(_poll_once_sync, True)
+    return JSONResponse(res, status_code=(200 if res.get("ok") else 400))
 
 
 async def api_notify_test(request: Request) -> JSONResponse:
@@ -1058,6 +1230,7 @@ routes = [
     Route("/api/status", api_status),
     Route("/api/settings", api_settings_get),
     Route("/api/settings", api_settings_save, methods=["POST"]),
+    Route("/api/autoreply/run", api_autoreply_run_now, methods=["POST"]),
     Route("/api/notify/test", api_notify_test, methods=["POST"]),
     Route("/api/session/cookies", api_session_cookies, methods=["POST"]),
     Route("/api/session/login", api_session_login, methods=["POST"]),

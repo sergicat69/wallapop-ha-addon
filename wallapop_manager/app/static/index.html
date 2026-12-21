@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="./static/icon.svg" />
   <link rel="apple-touch-icon" href="./static/icon.svg" />
   <title>Wallapop Manager</title>
-  <link rel="stylesheet" href="./static/style.css?v=1.2.2" />
+  <link rel="stylesheet" href="./static/style.css?v=1.3.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,11 +34,12 @@
       <div class="topbar-left">
         <img src="./static/icon.svg" alt="" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop <span class="ver-tag">v1.2.2</span></div>
+          <div class="brand-title">Wallapop <span class="ver-tag">v1.3</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
       <div class="topbar-actions">
+        <span id="auto-pill" class="mini-pill auto-pill hidden">🤖 Auto</span>
         <span id="ai-pill" class="mini-pill hidden">✨ IA</span>
         <button id="btn-refresh" class="icon-btn" title="Actualizar" aria-label="Actualizar">↻</button>
       </div>
@@ -177,7 +178,31 @@
             Activa la creación de anuncios desde fotos, mejora de textos y respuestas inteligentes en chats. Puedes sacar una clave gratuita en <code>aistudio.google.com</code>.
           </p>
           <input id="set-gemini-key" type="password" placeholder="AIza... (clave API de Gemini)" />
+
+          <div class="divider"></div>
+          <h3>🤖 Auto-piloto IA en chats</h3>
+          <p class="muted small">
+            Responde solo cuando está 100 % seguro según el anuncio y tus reglas. Nunca contesta chats antiguos al activarlo.
+          </p>
+          <label class="field checkbox-field inline-check">
+            <input id="set-auto-reply" type="checkbox" />
+            <span>Activar auto-respuesta IA en mensajes nuevos</span>
+          </label>
+          <label class="field">
+            <span>Cuando el comprador pregunte algo que debes revisar en casa</span>
+            <select id="set-uncertain-mode">
+              <option value="check_and_confirm">Decir "Déjame que lo mire y te confirmo" + avisarme</option>
+              <option value="silent">No contestar nada y solo avisarme</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Tus reglas de vendedor (para que conteste como tú)</span>
+            <textarea id="set-seller-rules" rows="3" placeholder="Ej. Recogida en Santa Perpètua de Mogoda, también hago envíos. Precios poco negociables."></textarea>
+          </label>
+          <button id="btn-run-autoreply" type="button" class="btn btn-secondary btn-full">⚡ Comprobar chats nuevos ahora</button>
+
           <div id="ha-notify-box" class="form-stack hidden">
+            <div class="divider"></div>
             <h3>🔔 Avisos push en Home Assistant</h3>
             <label class="field">
               <span>Dispositivo móvil a notificar</span>
@@ -198,7 +223,12 @@
             </label>
             <button id="btn-test-notify" type="button" class="btn btn-secondary btn-full">Probar aviso en mi móvil</button>
           </div>
-          <button id="btn-save-settings" type="button" class="btn btn-primary btn-full">Guardar IA y avisos</button>
+          <button id="btn-save-settings" type="button" class="btn btn-primary btn-full">Guardar IA, auto-piloto y avisos</button>
+        </div>
+
+        <div id="autoreply-log-card" class="card form-stack hidden">
+          <h3>📋 Actividad del Auto-piloto IA</h3>
+          <div id="autoreply-logs" class="log-list"></div>
         </div>
 
         <div class="card form-stack">
@@ -260,7 +290,7 @@
     </div>
     <form id="reply-form" class="reply-bar">
       <input id="reply-input" type="text" placeholder="Escribe un mensaje..." autocomplete="off" required />
-      <button type="submit" class="btn btn-primary">Enviar</button>
+      <button id="btn-send-reply" type="submit" class="btn btn-primary">Enviar</button>
     </form>
   </div>
 
@@ -325,6 +355,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=1.2.2"></script>
+  <script src="./static/app.js?v=1.3.0"></script>
 </body>
 </html>

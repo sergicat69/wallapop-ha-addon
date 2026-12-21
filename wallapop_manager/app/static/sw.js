@@ -1,4 +1,4 @@
-const CACHE_NAME = "wp-mgr-v1-2-2";
+const CACHE_NAME = "wp-mgr-v1-3-0";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {
