@@ -1,0 +1,17 @@
+{
+  "name": "Wallapop Manager",
+  "short_name": "Wallapop",
+  "description": "Gestiona tus chats y anuncios de Wallapop desde el móvil",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1116",
+  "theme_color": "#13c1ac",
+  "icons": [
+    {
+      "src": "./static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

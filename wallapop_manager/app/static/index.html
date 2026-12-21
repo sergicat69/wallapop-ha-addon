@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#13c1ac" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Wallapop" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./static/icon.svg" />
+  <link rel="apple-touch-icon" href="./static/icon.svg" />
+  <title>Wallapop Manager</title>
+  <link rel="stylesheet" href="./static/style.css" />
+</head>
+<body>
+  <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
+  <div id="lock-screen" class="lock-screen hidden">
+    <div class="lock-card">
+      <img src="./static/icon.svg" alt="Wallapop" class="lock-logo" />
+      <h1>Wallapop Manager</h1>
+      <p class="muted">Introduce tu contraseña de acceso</p>
+      <form id="lock-form">
+        <input id="lock-password" type="password" placeholder="Contraseña" autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary btn-full">Entrar</button>
+      </form>
+      <p id="lock-error" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <img src="./static/icon.svg" alt="" class="brand-icon" />
+        <div>
+          <div class="brand-title">Wallapop</div>
+          <div id="status-pill" class="status-pill">Conectando...</div>
+        </div>
+      </div>
+      <button id="btn-refresh" class="icon-btn" title="Actualizar" aria-label="Actualizar">↻</button>
+    </header>
+
+    <main class="content">
+      <!-- TAB: CHATS -->
+      <section id="tab-chats" class="tab-panel active">
+        <div class="search-bar">
+          <input id="chat-search" type="search" placeholder="Buscar por artículo o usuario..." />
+        </div>
+        <div id="chats-list" class="list"></div>
+      </section>
+
+      <!-- TAB: MIS ANUNCIOS -->
+      <section id="tab-items" class="tab-panel">
+        <div class="search-bar">
+          <input id="item-search" type="search" placeholder="Filtrar mis anuncios..." />
+        </div>
+        <div id="items-list" class="items-grid"></div>
+      </section>
+
+      <!-- TAB: PUBLICAR -->
+      <section id="tab-publish" class="tab-panel">
+        <form id="publish-form" class="card form-stack">
+          <h2>Publicar nuevo artículo</h2>
+
+          <label class="field">
+            <span>Fotos (cámara o galería)</span>
+            <input id="pub-photos" type="file" accept="image/*" multiple required />
+            <div id="pub-previews" class="photo-previews"></div>
+          </label>
+
+          <label class="field">
+            <span>Título</span>
+            <input id="pub-title" type="text" maxlength="50" placeholder="Ej. Nintendo Switch OLED" required />
+          </label>
+
+          <div class="row-2">
+            <label class="field">
+              <span>Precio (€)</span>
+              <input id="pub-price" type="number" step="0.5" min="0" placeholder="25" required />
+            </label>
+            <label class="field">
+              <span>Estado</span>
+              <select id="pub-condition">
+                <option value="new">Nuevo</option>
+                <option value="as_good_as_new">Como nuevo</option>
+                <option value="good" selected>En buen estado</option>
+                <option value="fair">En condiciones aceptables</option>
+                <option value="has_given_it_all">Lo ha dado todo</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>Categoría (ID hoja)</span>
+            <select id="pub-category">
+              <option value="10088">Otros / General (10088)</option>
+              <option value="12465">Hogar y jardín (12465)</option>
+              <option value="12467">Electrodomésticos / Hogar (12467)</option>
+              <option value="12461">Niños y bebés (12461)</option>
+              <option value="24200">Informática y electrónica (24200)</option>
+              <option value="12545">Tecnología y móviles (12545)</option>
+              <option value="12463">Deporte y ocio (12463)</option>
+              <option value="12464">Consolas y videojuegos (12464)</option>
+              <option value="12466">Moda y accesorios (12466)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Descripción</span>
+            <textarea id="pub-description" rows="4" placeholder="Describe el estado, medidas, accesorios incluidos..."></textarea>
+          </label>
+
+          <div class="row-2">
+            <label class="field checkbox-field">
+              <input id="pub-shipping" type="checkbox" checked />
+              <span>Permitir envío</span>
+            </label>
+            <label class="field">
+              <span>Peso máx. (kg)</span>
+              <select id="pub-weight">
+                <option value="2" selected>Hasta 2 kg</option>
+                <option value="5">Hasta 5 kg</option>
+                <option value="10">Hasta 10 kg</option>
+                <option value="20">Hasta 20 kg</option>
+                <option value="30">Hasta 30 kg</option>
+              </select>
+            </label>
+          </div>
+
+          <button id="btn-publish" type="submit" class="btn btn-primary btn-full">Publicar en Wallapop</button>
+        </form>
+      </section>
+
+      <!-- TAB: SESIÓN / AJUSTES -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="card form-stack">
+          <h2>Estado de la sesión</h2>
+          <div id="session-details" class="muted">Comprobando...</div>
+          <button id="btn-logout-wp" class="btn btn-danger hidden">Cerrar sesión de Wallapop</button>
+        </div>
+
+        <div class="card form-stack">
+          <h3>Conectar con cookies (recomendado)</h3>
+          <p class="muted small">
+            En Chrome/Edge abre <code>es.wallapop.com</code> → F12 → Network → Doc → <code>wall</code> → Request Headers → copia el valor completo de <code>Cookie:</code> y pégalo aquí.
+          </p>
+          <textarea id="cookies-input" rows="4" placeholder="device_id=...; device_fgp=...; accessToken=...; __Secure-next-auth.session-token=..."></textarea>
+          <button id="btn-save-cookies" class="btn btn-primary btn-full">Guardar y verificar cookies</button>
+        </div>
+
+        <div class="card form-stack">
+          <h3>Conectar con email y contraseña</h3>
+          <input id="wp-email" type="email" placeholder="tu@email.com" />
+          <input id="wp-pass" type="password" placeholder="Contraseña de Wallapop" />
+          <button id="btn-login-wp" class="btn btn-secondary btn-full">Iniciar sesión</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Bar -->
+    <nav class="tabbar">
+      <button class="tab-btn active" data-tab="chats">
+        <span class="tab-ico">💬</span>
+        <span>Chats</span>
+        <span id="unread-badge" class="badge hidden">0</span>
+      </button>
+      <button class="tab-btn" data-tab="items">
+        <span class="tab-ico">📦</span>
+        <span>Anuncios</span>
+      </button>
+      <button class="tab-btn" data-tab="publish">
+        <span class="tab-ico">➕</span>
+        <span>Publicar</span>
+      </button>
+      <button class="tab-btn" data-tab="settings">
+        <span class="tab-ico">⚙️</span>
+        <span>Sesión</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- CHAT THREAD MODAL -->
+  <div id="chat-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="chat-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div id="chat-modal-user" class="modal-title">Chat</div>
+        <div id="chat-modal-item" class="modal-subtitle">Artículo</div>
+      </div>
+    </div>
+    <div id="chat-messages" class="chat-messages"></div>
+    <div class="quick-replies">
+      <button class="chip" data-text="¡Hola! Sí, sigue disponible 😊">Sigue disponible</button>
+      <button class="chip" data-text="¡Hola! Qué tal, ¿al final sigues interesado/a? Cualquier cosa me dices 😊">¿Sigues interesado?</button>
+      <button class="chip" data-text="Perfecto, cuando quieras quedamos 👌">Quedamos</button>
+      <button id="btn-ai-suggest" class="chip chip-ai hidden">✨ Sugerir con IA</button>
+    </div>
+    <form id="reply-form" class="reply-bar">
+      <input id="reply-input" type="text" placeholder="Escribe un mensaje..." autocomplete="off" required />
+      <button type="submit" class="btn btn-primary">Enviar</button>
+    </form>
+  </div>
+
+  <!-- EDIT ITEM MODAL -->
+  <div id="edit-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="edit-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">Editar anuncio</div>
+      </div>
+    </div>
+    <div class="modal-body">
+      <form id="edit-form" class="form-stack">
+        <input type="hidden" id="edit-id" />
+        <label class="field">
+          <span>Título</span>
+          <input id="edit-title" type="text" maxlength="50" required />
+        </label>
+        <label class="field">
+          <span>Precio (€)</span>
+          <input id="edit-price" type="number" step="0.5" min="0" required />
+        </label>
+        <label class="field">
+          <span>Descripción</span>
+          <textarea id="edit-description" rows="5"></textarea>
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Guardar cambios</button>
+      </form>
+      <div class="action-grid">
+        <button id="btn-act-reserve" class="btn btn-secondary">Reservar</button>
+        <button id="btn-act-sold" class="btn btn-secondary">Marcar vendido</button>
+        <button id="btn-act-pause" class="btn btn-secondary">Pausar</button>
+        <button id="btn-act-delete" class="btn btn-danger">Borrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./static/app.js"></script>
+</body>
+</html>
