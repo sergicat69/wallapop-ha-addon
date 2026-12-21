@@ -23,6 +23,6 @@ Aplicación móvil (PWA) y panel integrado en Home Assistant (Ingress) para gest
 
 ## Usarla como App independiente en el móvil (sin entrar en Home Assistant)
 
-- Expón el puerto `8099` de tu Raspberry Pi mediante el add-on de **Cloudflared** (Cloudflare Tunnel) o **Tailscale**.
+- Expón el puerto `8199` de tu Raspberry Pi mediante el add-on de **Cloudflared** (Cloudflare Tunnel) o **Tailscale**.
 - Abre esa URL en Chrome (Android) o Safari (iPhone) → **Añadir a pantalla de inicio**.
 - Tendrás tu propio icono **Wallapop** a pantalla completa, protegido con tu `app_password`.

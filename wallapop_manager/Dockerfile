@@ -19,5 +19,5 @@ COPY app /app/app
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 
-EXPOSE 8099
+EXPOSE 8199
 CMD ["/run.sh"]

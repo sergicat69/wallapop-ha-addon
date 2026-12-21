@@ -1,5 +1,5 @@
 name: "Wallapop Manager"
-version: "1.0.0"
+version: "1.0.1"
 slug: "wallapop_manager"
 description: "App móvil (PWA) y panel en Home Assistant para gestionar tus anuncios, publicar con fotos y responder chats de Wallapop 24/7."
 arch:
@@ -10,13 +10,13 @@ startup: services
 boot: auto
 init: false
 ingress: true
-ingress_port: 8099
+ingress_port: 8199
 panel_icon: "mdi:shopping"
 panel_title: "Wallapop"
 ports:
-  8099/tcp: 8099
+  8199/tcp: 8199
 ports_description:
-  8099/tcp: "Acceso directo a la App PWA independiente (opcional para Cloudflare Tunnel / Tailscale / red local)"
+  8199/tcp: "Acceso directo a la App PWA independiente (opcional para Cloudflare Tunnel / Tailscale / red local)"
 options:
   app_password: ""
   gemini_api_key: ""
