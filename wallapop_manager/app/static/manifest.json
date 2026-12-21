@@ -1,16 +1,16 @@
 {
   "name": "FabricadoEn3D · Wallapop",
   "short_name": "FabricadoEn3D",
-  "description": "Gestiona tus chats, anuncios y publicaciones programadas de Wallapop con IA",
+  "description": "Gestiona tus pedidos 3D, chats y anuncios de Wallapop con IA",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0b1116",
   "theme_color": "#13c1ac",
   "icons": [
     {
-      "src": "./static/logo.jpg",
+      "src": "./static/app-icon.png?v=1.6.1",
       "sizes": "512x512",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

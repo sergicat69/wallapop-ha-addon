@@ -22,7 +22,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker
-    .register("./sw.js?v=1.5.1")
+    .register("./sw.js?v=1.6.1")
     .then((reg) => reg.update())
     .catch(() => {});
 }

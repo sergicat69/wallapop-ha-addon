@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 1.6.1
+- **Nuevo icono limpio `app-icon.png`** (solo el extrusor 3D + diamante sin letras, centrado para la máscara circular de Android).
+- **Nuevo icono transparente `badge.png`** para la barra de notificaciones de Android (elimina el cuadrado blanco).
+
 ## 1.6.0
 - **🖨️ Dashboard inicial de Pedidos 3D (`FabricadoEn3D`):** pestaña principal en la barra inferior con **Beneficio de entregados**, **Ingresos**, **Costes**, **Sin cobrar**, filtros por estado y botón **`+ Nuevo pedido`**.
 - **Tarifas de coste configurables** (filamento €/kg, luz €/h, desgaste €/h, tu tiempo €/h y embalaje) y cálculo automático de coste y beneficio en tiempo real.
