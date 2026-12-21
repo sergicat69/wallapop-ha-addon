@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 1.1.2
+- Reintento y salto automático a otro modelo de Gemini cuando hay picos de demanda (`HTTP 503` / `429`).
+
 ## 1.1.1
 - Actualizado el modelo de Gemini a `gemini-3.5-flash-lite` con fallback automático.
 

@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
@@ -212,7 +213,9 @@ def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) ->
             except Exception:
                 pass
             last_err = ({"ok": False, "error": f"Error de Gemini ({model}, HTTP {he.code}): {detail or he.reason}"}, 502)
-            if he.code == 404:
+            if he.code in (404, 429, 500, 502, 503, 504):
+                if he.code in (429, 503):
+                    time.sleep(1.0)
                 continue
             return last_err
         except Exception as exc:
@@ -412,7 +415,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.1.1",
+            "version": "1.1.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
