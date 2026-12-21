@@ -162,47 +162,62 @@ def _extract_user_hash(client: Wallapop) -> str | None:
 
 # --- Gemini helper ---
 
+_GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+]
+
+
 def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) -> tuple[dict[str, Any], int]:
     key = _gemini_key()
     if not key:
         return {
             "ok": False,
-            "error": "Configura tu clave de Gemini en la pestaña Sesión → Inteligencia Artificial.",
+            "error": "Configura tu clave de Gemini en la pestaña Ajustes → Inteligencia Artificial.",
         }, 400
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={key}"
-    )
     payload: dict[str, Any] = {"contents": [{"parts": parts}]}
     if expect_json:
         payload["generationConfig"] = {"responseMimeType": "application/json"}
     req_body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=req_body, headers={"Content-Type": "application/json"}, method="POST"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            text = (
-                data.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-                .strip()
-            )
-            if expect_json:
-                clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
-                return {"ok": True, "result": json.loads(clean)}, 200
-            return {"ok": True, "text": text}, 200
-    except urllib.error.HTTPError as he:
-        detail = ""
+
+    last_err: tuple[dict[str, Any], int] = ({"ok": False, "error": "No se pudo contactar con Gemini"}, 502)
+    for model in _GEMINI_MODELS:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={key}"
+        )
+        req = urllib.request.Request(
+            url, data=req_body, headers={"Content-Type": "application/json"}, method="POST"
+        )
         try:
-            detail = he.read().decode("utf-8", "replace")[:200]
-        except Exception:
-            pass
-        return {"ok": False, "error": f"Error de Gemini (HTTP {he.code}): {detail or he.reason}"}, 502
-    except Exception as exc:
-        return {"ok": False, "error": f"Error de IA: {exc}"}, 500
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if expect_json:
+                    clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
+                    return {"ok": True, "result": json.loads(clean), "model": model}, 200
+                return {"ok": True, "text": text, "model": model}, 200
+        except urllib.error.HTTPError as he:
+            detail = ""
+            try:
+                detail = he.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                pass
+            last_err = ({"ok": False, "error": f"Error de Gemini ({model}, HTTP {he.code}): {detail or he.reason}"}, 502)
+            if he.code == 404:
+                continue
+            return last_err
+        except Exception as exc:
+            return {"ok": False, "error": f"Error de IA: {exc}"}, 500
+    return last_err
 
 
 # --- Home Assistant Notification helper + Background Unread Watcher ---
@@ -397,7 +412,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.1.0",
+            "version": "1.1.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),

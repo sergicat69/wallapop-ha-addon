@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 1.1.1
+- Actualizado el modelo de Gemini a `gemini-3.5-flash-lite` con fallback automático.
+
 ## 1.1.0
 - **✨ Publicar desde foto con IA (Gemini Vision):** sube una foto y genera título, descripción, estado, categoría y precio sugerido.
 - **🤖 Respuestas IA con tono en chats:** *Amable*, *Seguimiento*, *Negociar firme* o *Quedada/Envío* (con plantillas locales si aún no has puesto clave de Gemini).
