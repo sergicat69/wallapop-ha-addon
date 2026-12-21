@@ -11,7 +11,7 @@
   <link rel="icon" type="image/jpeg" href="./static/logo.jpg" />
   <link rel="apple-touch-icon" href="./static/logo.jpg" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=1.5.1" />
+  <link rel="stylesheet" href="./static/style.css?v=1.6.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/logo.jpg" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <span class="ver-tag">v1.5.1</span></div>
+          <div class="brand-title">FabricadoEn3D <span class="ver-tag">v1.6</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -46,8 +46,47 @@
     </header>
 
     <main class="content">
+      <!-- TAB: DASHBOARD 3D (INICIAL) -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="dash-hero">
+          <div class="dash-hero-top">
+            <span class="muted small">Beneficio de entregados</span>
+            <button id="btn-open-rates" type="button" class="rates-pill">Tarifas de coste</button>
+          </div>
+          <div id="dash-profit" class="dash-big-num">0,00 €</div>
+          <div class="dash-metrics">
+            <div>
+              <span class="muted small">Ingresos</span>
+              <strong id="dash-revenue">0,00 €</strong>
+            </div>
+            <div>
+              <span class="muted small">Costes</span>
+              <strong id="dash-costs">0,00 €</strong>
+            </div>
+            <div>
+              <span class="muted small">Sin cobrar</span>
+              <strong id="dash-unpaid">0,00 €</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="filter-pills dash-pills" id="orders-filters">
+          <button class="pill active" data-filter="all">Todos</button>
+          <button class="pill" data-filter="in_progress">En curso</button>
+          <button class="pill" data-filter="delivered">Entregados</button>
+          <button class="pill" data-filter="unpaid">Sin cobrar</button>
+          <button class="pill" data-filter="cancelled">Cancelados</button>
+        </div>
+
+        <div id="orders-list" class="list"></div>
+
+        <div class="dash-cta-wrap">
+          <button id="btn-new-order" type="button" class="btn btn-orange btn-full">+ Nuevo pedido</button>
+        </div>
+      </section>
+
       <!-- TAB: CHATS -->
-      <section id="tab-chats" class="tab-panel active">
+      <section id="tab-chats" class="tab-panel">
         <div class="toolbar">
           <input id="chat-search" name="wp_chat_q" type="search" placeholder="Buscar por artículo o usuario..." autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" />
           <button id="btn-open-bulk" class="btn btn-secondary btn-sm" title="Seguimiento masivo">📣</button>
@@ -274,8 +313,12 @@
     </main>
 
     <!-- Bottom Tab Bar -->
-    <nav class="tabbar">
-      <button class="tab-btn active" data-tab="chats">
+    <nav class="tabbar tabbar-5">
+      <button class="tab-btn active" data-tab="dashboard">
+        <span class="tab-ico">🖨️</span>
+        <span>Pedidos 3D</span>
+      </button>
+      <button class="tab-btn" data-tab="chats">
         <span class="tab-ico">💬</span>
         <span>Chats</span>
         <span id="unread-badge" class="badge hidden">0</span>
@@ -377,8 +420,119 @@
     </div>
   </div>
 
+  <!-- 3D ORDER MODAL -->
+  <div id="order-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="order-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div id="order-modal-title" class="modal-title">Nuevo pedido 3D</div>
+      </div>
+    </div>
+    <div class="modal-body">
+      <form id="order-form" class="form-stack">
+        <input type="hidden" id="ord-id" />
+        <label class="field">
+          <span>Producto / encargo 3D</span>
+          <input id="ord-title" type="text" placeholder="Ej. Hacha miniatura para vitrina" required />
+        </label>
+        <div class="row-2">
+          <label class="field">
+            <span>Cliente (opcional)</span>
+            <input id="ord-client" type="text" placeholder="Ej. Miriam" />
+          </label>
+          <label class="field">
+            <span>Precio venta (€)</span>
+            <input id="ord-price" type="number" step="0.5" min="0" placeholder="15" required />
+          </label>
+        </div>
+        <div class="row-2">
+          <label class="field">
+            <span>Filamento (gramos)</span>
+            <input id="ord-grams" type="number" step="1" min="0" value="0" />
+          </label>
+          <label class="field">
+            <span>Horas de impresión</span>
+            <input id="ord-hours" type="number" step="0.1" min="0" value="0" />
+          </label>
+        </div>
+        <div class="row-2">
+          <label class="field">
+            <span>Tu tiempo (minutos)</span>
+            <input id="ord-labor" type="number" step="5" min="0" value="10" />
+          </label>
+          <label class="field">
+            <span>Embalaje / extras (€)</span>
+            <input id="ord-extra" type="number" step="0.1" min="0" value="0.5" />
+          </label>
+        </div>
+        <div class="row-2">
+          <label class="field">
+            <span>Estado</span>
+            <select id="ord-status">
+              <option value="in_progress">En curso</option>
+              <option value="delivered">Entregado</option>
+              <option value="cancelled">Cancelado</option>
+            </select>
+          </label>
+          <label class="field checkbox-field">
+            <input id="ord-paid" type="checkbox" />
+            <span>Cobrado</span>
+          </label>
+        </div>
+        <label class="field">
+          <span>Notas (color, medidas, entrega...)</span>
+          <textarea id="ord-notes" rows="2" placeholder="PLA negro mate, entrega viernes..."></textarea>
+        </label>
+
+        <div id="ord-calc-preview" class="calc-preview">
+          <div><span>Coste estimado:</span> <strong id="calc-cost">0,00 €</strong></div>
+          <div><span>Beneficio neto:</span> <strong id="calc-profit" class="accent-txt">0,00 €</strong></div>
+        </div>
+
+        <button type="submit" class="btn btn-orange btn-full">Guardar pedido</button>
+        <button id="btn-ord-delete" type="button" class="btn btn-danger btn-full hidden">Borrar pedido</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 3D COST RATES MODAL -->
+  <div id="rates-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="rates-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">Tarifas de coste 3D</div>
+        <div class="modal-subtitle">Se usan para calcular coste y beneficio automáticamente</div>
+      </div>
+    </div>
+    <div class="modal-body">
+      <form id="rates-form" class="form-stack">
+        <label class="field">
+          <span>Filamento (€ / kg)</span>
+          <input id="rate-filament" type="number" step="0.5" min="0" required />
+        </label>
+        <label class="field">
+          <span>Luz / electricidad (€ / hora de impresión)</span>
+          <input id="rate-elec" type="number" step="0.01" min="0" required />
+        </label>
+        <label class="field">
+          <span>Desgaste de impresora (€ / hora)</span>
+          <input id="rate-wear" type="number" step="0.01" min="0" required />
+        </label>
+        <label class="field">
+          <span>Tu tiempo de diseño/acabado (€ / hora)</span>
+          <input id="rate-labor" type="number" step="0.5" min="0" required />
+        </label>
+        <label class="field">
+          <span>Embalaje por defecto (€ / pedido)</span>
+          <input id="rate-pack" type="number" step="0.1" min="0" required />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Guardar tarifas</button>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=1.5.1"></script>
+  <script src="./static/app.js?v=1.6.0"></script>
 </body>
 </html>

@@ -44,6 +44,15 @@ AUTOREPLY_STATE_PATH = DATA_DIR / "auto_reply_state.json"
 WEBPUSH_PATH = DATA_DIR / "webpush.json"
 SCHEDULED_DIR = DATA_DIR / "scheduled"
 SCHEDULED_INDEX_PATH = SCHEDULED_DIR / "jobs.json"
+ORDERS_3D_PATH = DATA_DIR / "orders_3d.json"
+
+DEFAULT_3D_RATES = {
+    "filament_eur_kg": 11.0,
+    "electricity_eur_h": 0.06,
+    "wear_eur_h": 0.15,
+    "labor_eur_h": 10.0,
+    "packaging_eur": 0.50,
+}
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -762,7 +771,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.5.1",
+            "version": "1.6.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1259,6 +1268,150 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+# --- 3D Printing Orders & Cost Rates ---
+
+def _load_orders_3d() -> dict[str, Any]:
+    try:
+        if ORDERS_3D_PATH.exists():
+            data = json.loads(ORDERS_3D_PATH.read_text(encoding="utf-8"))
+            rates = {**DEFAULT_3D_RATES, **(data.get("rates") or {})}
+            return {"rates": rates, "orders": data.get("orders") or []}
+    except Exception:
+        pass
+    return {"rates": dict(DEFAULT_3D_RATES), "orders": []}
+
+
+def _save_orders_3d(data: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    ORDERS_3D_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _compute_order_metrics(order: dict[str, Any], rates: dict[str, float]) -> dict[str, Any]:
+    grams = max(0.0, float(order.get("grams") or 0))
+    print_h = max(0.0, float(order.get("print_hours") or 0))
+    labor_min = max(0.0, float(order.get("labor_minutes") or 0))
+    extra = max(0.0, float(order.get("extra_cost") or 0))
+    price = max(0.0, float(order.get("price") or 0))
+
+    c_fil = (grams / 1000.0) * float(rates.get("filament_eur_kg", 11.0))
+    c_elec = print_h * float(rates.get("electricity_eur_h", 0.06))
+    c_wear = print_h * float(rates.get("wear_eur_h", 0.15))
+    c_labor = (labor_min / 60.0) * float(rates.get("labor_eur_h", 10.0))
+    total_cost = round(c_fil + c_elec + c_wear + c_labor + extra, 2)
+    profit = round(price - total_cost, 2)
+    return {
+        **order,
+        "cost_breakdown": {
+            "filament": round(c_fil, 2),
+            "electricity": round(c_elec, 2),
+            "wear": round(c_wear, 2),
+            "labor": round(c_labor, 2),
+            "extra": round(extra, 2),
+        },
+        "total_cost": total_cost,
+        "profit": profit,
+    }
+
+
+async def api_orders_3d_list(request: Request) -> JSONResponse:
+    def _run():
+        data = _load_orders_3d()
+        rates = data["rates"]
+        enriched = [_compute_order_metrics(o, rates) for o in data["orders"]]
+        enriched.sort(key=lambda x: x.get("created_at", 0), reverse=True)
+
+        delivered = [o for o in enriched if o.get("status") == "delivered"]
+        active_or_deliv = [o for o in enriched if o.get("status") != "cancelled"]
+        unpaid = [o for o in active_or_deliv if not o.get("paid", False)]
+
+        summary = {
+            "delivered_profit": round(sum(o["profit"] for o in delivered), 2),
+            "revenue": round(sum(float(o.get("price") or 0) for o in delivered), 2),
+            "costs": round(sum(o["total_cost"] for o in delivered), 2),
+            "unpaid": round(sum(float(o.get("price") or 0) for o in unpaid), 2),
+            "counts": {
+                "all": len(enriched),
+                "in_progress": sum(1 for o in enriched if o.get("status") == "in_progress"),
+                "delivered": len(delivered),
+                "unpaid": len(unpaid),
+                "cancelled": sum(1 for o in enriched if o.get("status") == "cancelled"),
+            },
+        }
+        return {"ok": True, "rates": rates, "summary": summary, "orders": enriched}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_orders_3d_rates(request: Request) -> JSONResponse:
+    body = await request.json()
+
+    def _run():
+        data = _load_orders_3d()
+        for k in DEFAULT_3D_RATES:
+            if k in body and body[k] is not None and str(body[k]).strip() != "":
+                data["rates"][k] = max(0.0, float(body[k]))
+        _save_orders_3d(data)
+        return {"ok": True, "rates": data["rates"]}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_orders_3d_save(request: Request) -> JSONResponse:
+    body = await request.json()
+    order_id = request.path_params.get("order_id")
+    title = str(body.get("title") or "").strip()
+    if not title:
+        return JSONResponse({"ok": False, "error": "Escribe el nombre del pedido."}, status_code=400)
+
+    def _run():
+        data = _load_orders_3d()
+        now_ms = int(time.time() * 1000)
+        status_val = str(body.get("status") or "in_progress")
+        if status_val not in ("in_progress", "delivered", "cancelled"):
+            status_val = "in_progress"
+        record = {
+            "id": order_id or secrets.token_hex(6),
+            "title": title,
+            "client": str(body.get("client") or "").strip(),
+            "notes": str(body.get("notes") or "").strip(),
+            "price": max(0.0, float(body.get("price") or 0)),
+            "grams": max(0.0, float(body.get("grams") or 0)),
+            "print_hours": max(0.0, float(body.get("print_hours") or 0)),
+            "labor_minutes": max(0.0, float(body.get("labor_minutes") or 0)),
+            "extra_cost": max(0.0, float(body.get("extra_cost") or 0)),
+            "status": status_val,
+            "paid": bool(body.get("paid", False)),
+            "updated_at": now_ms,
+        }
+        orders = data["orders"]
+        found = False
+        for i, existing in enumerate(orders):
+            if existing.get("id") == record["id"]:
+                record["created_at"] = existing.get("created_at", now_ms)
+                orders[i] = record
+                found = True
+                break
+        if not found:
+            record["created_at"] = now_ms
+            orders.append(record)
+        _save_orders_3d(data)
+        return {"ok": True, "order": _compute_order_metrics(record, data["rates"])}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_orders_3d_delete(request: Request) -> JSONResponse:
+    order_id = request.path_params["order_id"]
+
+    def _run():
+        data = _load_orders_3d()
+        data["orders"] = [o for o in data["orders"] if o.get("id") != order_id]
+        _save_orders_3d(data)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
+
+
 async def api_ai_best_time(request: Request) -> JSONResponse:
     body = await request.json()
     title = str(body.get("title", "")).strip()
@@ -1627,6 +1780,11 @@ routes = [
     Route("/api/conversations/{conv_id}/reply", api_reply, methods=["POST"]),
     Route("/api/conversations/{conv_id}/ai-suggest", api_ai_suggest, methods=["POST"]),
     Route("/api/inbox/bulk-reply", api_bulk_reply, methods=["POST"]),
+    Route("/api/orders3d", api_orders_3d_list),
+    Route("/api/orders3d", api_orders_3d_save, methods=["POST"]),
+    Route("/api/orders3d/rates", api_orders_3d_rates, methods=["POST"]),
+    Route("/api/orders3d/{order_id}", api_orders_3d_save, methods=["PUT"]),
+    Route("/api/orders3d/{order_id}", api_orders_3d_delete, methods=["DELETE"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),

@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 1.6.0
+- **🖨️ Dashboard inicial de Pedidos 3D (`FabricadoEn3D`):** pestaña principal en la barra inferior con **Beneficio de entregados**, **Ingresos**, **Costes**, **Sin cobrar**, filtros por estado y botón **`+ Nuevo pedido`**.
+- **Tarifas de coste configurables** (filamento €/kg, luz €/h, desgaste €/h, tu tiempo €/h y embalaje) y cálculo automático de coste y beneficio en tiempo real.
+
 ## 1.5.1
 - Cabeceras `Cache-Control: no-store` en `/sw.js`, `/` y `/manifest.json` para que Cloudflare nunca sirva un Service Worker antiguo en caché.
 

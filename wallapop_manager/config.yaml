@@ -1,5 +1,5 @@
 name: "Wallapop Manager"
-version: "1.5.1"
+version: "1.6.0"
 slug: "wallapop_manager"
 description: "App móvil (PWA) + IA y panel en Home Assistant para gestionar chats, mejorar anuncios, publicar desde fotos y recibir avisos de Wallapop 24/7."
 arch:

@@ -1,4 +1,7 @@
 const state = {
+  orders3d: [],
+  rates3d: { filament_eur_kg: 11, electricity_eur_h: 0.06, wear_eur_h: 0.15, labor_eur_h: 10, packaging_eur: 0.5 },
+  orderFilter: "all",
   conversations: [],
   items: [],
   categories: [],
@@ -92,10 +95,15 @@ async function compressImageForAI(file, maxSide = 1024) {
   });
 }
 
+function fmtEur(v) {
+  return `${Number(v || 0).toFixed(2).replace(".", ",")} €`;
+}
+
 // --- Tabs ---
 function switchTab(name) {
   $$(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+  if (name === "dashboard") loadOrders3D();
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
   if (name === "publish" && state.loggedIn) {
@@ -1119,10 +1127,192 @@ $("#btn-refresh").addEventListener("click", async () => {
   const ok = await loadStatus();
   if (ok) {
     const active = $(".tab-btn.active")?.dataset.tab;
+    if (active === "dashboard") loadOrders3D();
     if (active === "chats") loadInbox();
     if (active === "items") loadItems();
   }
   showToast("Actualizado");
+});
+
+// --- 3D Dashboard & Orders ---
+async function loadOrders3D() {
+  const data = await api("orders3d");
+  if (!data.ok) return;
+  state.orders3d = data.orders || [];
+  if (data.rates) state.rates3d = data.rates;
+  const s = data.summary || {};
+  $("#dash-profit").textContent = fmtEur(s.delivered_profit);
+  $("#dash-revenue").textContent = fmtEur(s.revenue);
+  $("#dash-costs").textContent = fmtEur(s.costs);
+  $("#dash-unpaid").textContent = fmtEur(s.unpaid);
+  renderOrders3D();
+}
+
+function renderOrders3D() {
+  const box = $("#orders-list");
+  const filtered = state.orders3d.filter((o) => {
+    if (state.orderFilter === "in_progress") return o.status === "in_progress";
+    if (state.orderFilter === "delivered") return o.status === "delivered";
+    if (state.orderFilter === "unpaid") return o.status !== "cancelled" && !o.paid;
+    if (state.orderFilter === "cancelled") return o.status === "cancelled";
+    return true;
+  });
+  if (!filtered.length) {
+    const fil = Number(state.rates3d.filament_eur_kg || 11).toFixed(0);
+    box.innerHTML = `
+      <div class="empty-card">
+        <h3>${state.orders3d.length ? "Sin pedidos en este filtro" : "Todavía no hay pedidos"}</h3>
+        <p>Apunta el primero con los gramos y las horas de impresión: el coste (filamento a ${fil} €/kg, luz, desgaste y tu tiempo) y el beneficio se calculan solos.</p>
+      </div>`;
+    return;
+  }
+  box.innerHTML = filtered
+    .map((o) => {
+      const stLabel = o.status === "delivered" ? "Entregado" : o.status === "cancelled" ? "Cancelado" : "En curso";
+      return `
+        <div class="order-card" data-ord-id="${escapeHtml(o.id)}">
+          <div class="order-top">
+            <span class="order-title">${escapeHtml(o.title)}</span>
+            <span class="order-profit ${o.profit < 0 ? "neg" : ""}">${o.profit >= 0 ? "+" : ""}${fmtEur(o.profit)}</span>
+          </div>
+          <div class="order-meta">
+            <span class="ord-badge ${o.status}">${stLabel}</span>
+            ${!o.paid && o.status !== "cancelled" ? `<span class="ord-badge unpaid">Sin cobrar</span>` : ""}
+            ${o.client ? `<span>👤 ${escapeHtml(o.client)}</span>` : ""}
+            <span>Venta: ${fmtEur(o.price)} · Coste: ${fmtEur(o.total_cost)}</span>
+            <span>${o.grams || 0}g · ${o.print_hours || 0}h</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+  $$(".order-card").forEach((card) =>
+    card.addEventListener("click", () => openOrderModal(card.dataset.ordId))
+  );
+}
+
+$$("#orders-filters .pill").forEach((p) =>
+  p.addEventListener("click", () => {
+    $$("#orders-filters .pill").forEach((x) => x.classList.remove("active"));
+    p.classList.add("active");
+    state.orderFilter = p.dataset.filter;
+    renderOrders3D();
+  })
+);
+
+function updateOrderLiveCalc() {
+  const r = state.rates3d;
+  const price = Number($("#ord-price").value || 0);
+  const grams = Number($("#ord-grams").value || 0);
+  const hours = Number($("#ord-hours").value || 0);
+  const labor = Number($("#ord-labor").value || 0);
+  const extra = Number($("#ord-extra").value || 0);
+  const cost =
+    (grams / 1000) * Number(r.filament_eur_kg || 11) +
+    hours * Number(r.electricity_eur_h || 0.06) +
+    hours * Number(r.wear_eur_h || 0.15) +
+    (labor / 60) * Number(r.labor_eur_h || 10) +
+    extra;
+  const profit = price - cost;
+  $("#calc-cost").textContent = fmtEur(cost);
+  $("#calc-profit").textContent = `${profit >= 0 ? "+" : ""}${fmtEur(profit)}`;
+}
+
+["#ord-price", "#ord-grams", "#ord-hours", "#ord-labor", "#ord-extra"].forEach((sel) =>
+  $(sel).addEventListener("input", updateOrderLiveCalc)
+);
+
+function openOrderModal(orderId = null) {
+  const existing = orderId ? state.orders3d.find((x) => x.id === orderId) : null;
+  $("#order-modal-title").textContent = existing ? "Editar pedido 3D" : "Nuevo pedido 3D";
+  $("#ord-id").value = existing ? existing.id : "";
+  $("#ord-title").value = existing ? existing.title : "";
+  $("#ord-client").value = existing ? existing.client || "" : "";
+  $("#ord-price").value = existing ? existing.price : "";
+  $("#ord-grams").value = existing ? existing.grams : 0;
+  $("#ord-hours").value = existing ? existing.print_hours : 0;
+  $("#ord-labor").value = existing ? existing.labor_minutes : 10;
+  $("#ord-extra").value = existing ? existing.extra_cost : (state.rates3d.packaging_eur ?? 0.5);
+  $("#ord-status").value = existing ? existing.status : "in_progress";
+  $("#ord-paid").checked = existing ? Boolean(existing.paid) : false;
+  $("#ord-notes").value = existing ? existing.notes || "" : "";
+  $("#btn-ord-delete").classList.toggle("hidden", !existing);
+  updateOrderLiveCalc();
+  $("#order-modal").classList.remove("hidden");
+}
+
+$("#btn-new-order").addEventListener("click", () => openOrderModal(null));
+$("#order-back").addEventListener("click", () => $("#order-modal").classList.add("hidden"));
+
+$("#order-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = $("#ord-id").value.trim();
+  const payload = {
+    title: $("#ord-title").value.trim(),
+    client: $("#ord-client").value.trim(),
+    price: Number($("#ord-price").value || 0),
+    grams: Number($("#ord-grams").value || 0),
+    print_hours: Number($("#ord-hours").value || 0),
+    labor_minutes: Number($("#ord-labor").value || 0),
+    extra_cost: Number($("#ord-extra").value || 0),
+    status: $("#ord-status").value,
+    paid: $("#ord-paid").checked,
+    notes: $("#ord-notes").value.trim(),
+  };
+  const path = id ? `orders3d/${encodeURIComponent(id)}` : "orders3d";
+  const data = await api(path, {
+    method: id ? "PUT" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (data.ok) {
+    $("#order-modal").classList.add("hidden");
+    showToast(id ? "Pedido actualizado ✓" : "Pedido 3D guardado ✓");
+    loadOrders3D();
+  } else {
+    showToast(data.error || "Error guardando pedido");
+  }
+});
+
+$("#btn-ord-delete").addEventListener("click", async () => {
+  const id = $("#ord-id").value.trim();
+  if (!id || !confirm("¿Borrar este pedido 3D?")) return;
+  await api(`orders3d/${encodeURIComponent(id)}`, { method: "DELETE" });
+  $("#order-modal").classList.add("hidden");
+  showToast("Pedido borrado");
+  loadOrders3D();
+});
+
+$("#btn-open-rates").addEventListener("click", () => {
+  const r = state.rates3d;
+  $("#rate-filament").value = r.filament_eur_kg ?? 11;
+  $("#rate-elec").value = r.electricity_eur_h ?? 0.06;
+  $("#rate-wear").value = r.wear_eur_h ?? 0.15;
+  $("#rate-labor").value = r.labor_eur_h ?? 10;
+  $("#rate-pack").value = r.packaging_eur ?? 0.5;
+  $("#rates-modal").classList.remove("hidden");
+});
+
+$("#rates-back").addEventListener("click", () => $("#rates-modal").classList.add("hidden"));
+
+$("#rates-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = await api("orders3d/rates", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filament_eur_kg: Number($("#rate-filament").value || 0),
+      electricity_eur_h: Number($("#rate-elec").value || 0),
+      wear_eur_h: Number($("#rate-wear").value || 0),
+      labor_eur_h: Number($("#rate-labor").value || 0),
+      packaging_eur: Number($("#rate-pack").value || 0),
+    }),
+  });
+  if (data.ok) {
+    state.rates3d = data.rates;
+    $("#rates-modal").classList.add("hidden");
+    showToast("Tarifas de coste actualizadas ✓");
+    loadOrders3D();
+  }
 });
 
 // --- Boot ---
@@ -1135,11 +1325,10 @@ async function bootApp() {
   showApp();
   $("#chat-search").value = "";
   $("#item-search").value = "";
+  loadOrders3D();
   const ok = await loadStatus();
   if (ok) {
     loadInbox();
-  } else {
-    switchTab("settings");
   }
 }
 
