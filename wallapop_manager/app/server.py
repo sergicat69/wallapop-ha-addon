@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or (Path.home() / ".config" / "wallap
 SETTINGS_PATH = DATA_DIR / "app_settings.json"
 AUTOREPLY_STATE_PATH = DATA_DIR / "auto_reply_state.json"
 WEBPUSH_PATH = DATA_DIR / "webpush.json"
+SCHEDULED_DIR = DATA_DIR / "scheduled"
+SCHEDULED_INDEX_PATH = SCHEDULED_DIR / "jobs.json"
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -172,12 +175,27 @@ def _save_webpush(data: dict[str, Any]) -> None:
     WEBPUSH_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def _vapid_private_b64(wp: dict[str, Any]) -> str:
+    if wp.get("private_b64"):
+        return str(wp["private_b64"])
+    pem = wp.get("private_pem") or ""
+    if not pem:
+        return ""
+    priv = serialization.load_pem_private_key(pem.encode("ascii"), password=None)
+    raw32 = priv.private_numbers().private_value.to_bytes(32, "big")
+    b64 = base64.urlsafe_b64encode(raw32).rstrip(b"=").decode("ascii")
+    wp["private_b64"] = b64
+    _save_webpush(wp)
+    return b64
+
+
 def _send_webpush_sync(title: str, body: str) -> tuple[int, str]:
     if not _WEBPUSH_LIB_OK:
         return 0, "pywebpush no disponible"
     wp = _load_or_create_webpush()
     subs = wp.get("subscriptions") or []
-    if not subs or not wp.get("private_pem"):
+    priv_b64 = _vapid_private_b64(wp)
+    if not subs or not priv_b64:
         return 0, "No hay ningún móvil suscrito todavía."
     payload = json.dumps({"title": title, "body": body, "url": "./"})
     sent = 0
@@ -188,7 +206,7 @@ def _send_webpush_sync(title: str, body: str) -> tuple[int, str]:
             webpush(
                 subscription_info=sub,
                 data=payload,
-                vapid_private_key=wp["private_pem"],
+                vapid_private_key=priv_b64,
                 vapid_claims={"sub": "mailto:wallapop@crgstudio.es"},
             )
             sent += 1
@@ -566,16 +584,87 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+# --- Scheduled Publishes ---
+
+def _load_scheduled_jobs() -> list[dict[str, Any]]:
+    try:
+        if SCHEDULED_INDEX_PATH.exists():
+            return json.loads(SCHEDULED_INDEX_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return []
+
+
+def _save_scheduled_jobs(jobs: list[dict[str, Any]]) -> None:
+    SCHEDULED_DIR.mkdir(parents=True, exist_ok=True)
+    SCHEDULED_INDEX_PATH.write_text(json.dumps(jobs, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _execute_scheduled_job_sync(job: dict[str, Any]) -> tuple[bool, str]:
+    photo_paths = [p for p in (job.get("photo_paths") or []) if Path(p).exists()]
+    if not photo_paths:
+        return False, "No se encontraron las fotos guardadas del anuncio."
+    try:
+        client = _get_client()
+        resp = client.publish(
+            photo_paths=photo_paths,
+            title=str(job.get("title", "")),
+            price=float(job.get("price", 0)),
+            category_leaf_id=str(job.get("category_leaf_id", "10088")),
+            condition=str(job.get("condition", "good")),
+            description=str(job.get("description", "")),
+            max_weight_kg=int(job.get("max_weight_kg", 1)),
+            shipping_allowed=bool(job.get("shipping_allowed", True)),
+        )
+        if resp.ok:
+            return True, "Publicado correctamente"
+        return False, resp.error_reason or f"HTTP {resp.status}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _check_scheduled_jobs_sync() -> None:
+    jobs = _load_scheduled_jobs()
+    if not jobs:
+        return
+    now_ts = time.time()
+    changed = False
+    for job in jobs:
+        if job.get("status") != "pending":
+            continue
+        if float(job.get("publish_at_ts") or 0) <= now_ts:
+            ok, msg = _execute_scheduled_job_sync(job)
+            job["status"] = "published" if ok else "failed"
+            job["result_message"] = msg
+            job["executed_at"] = int(time.time() * 1000)
+            changed = True
+            if ok:
+                shutil.rmtree(SCHEDULED_DIR / job["id"], ignore_errors=True)
+                _notify_all_sync(
+                    "🎉 Anuncio publicado automáticamente",
+                    f"{job.get('title', 'Artículo')} ({job.get('price', '')} €) ya está en Wallapop.",
+                )
+            else:
+                _notify_all_sync(
+                    "⚠️ Error en publicación programada",
+                    f"{job.get('title', 'Artículo')}: {msg[:120]}",
+                )
+    if changed:
+        _save_scheduled_jobs(jobs[-30:])
+
+
 async def _background_watcher() -> None:
+    last_chat_poll = 0.0
     while True:
+        await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
         mins = _poll_minutes()
         has_push = bool(_WEBPUSH_LIB_OK and (_load_or_create_webpush().get("subscriptions") or []))
         if mins > 0 or _auto_reply_enabled() or has_push:
-            interval = mins if mins > 0 else 2
-            await anyio.to_thread.run_sync(_poll_once_sync, False)
-            await asyncio.sleep(max(60, interval * 60))
-        else:
-            await asyncio.sleep(30)
+            interval = max(60, (mins if mins > 0 else 2) * 60)
+            if time.time() - last_chat_poll >= interval:
+                await anyio.to_thread.run_sync(_poll_once_sync, False)
+                last_chat_poll = time.time()
+        await asyncio.sleep(30)
 
 
 @asynccontextmanager
@@ -662,7 +751,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.4.0",
+            "version": "1.5.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1159,6 +1248,141 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_ai_best_time(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title", "")).strip()
+    category = str(body.get("category_path", "")).strip()
+    price = body.get("price", "")
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+    prompt = (
+        f"Fecha y hora actual en España: {now_str}.\n"
+        f"Quiero programar la publicación en Wallapop España de: '{title or 'artículo'}' "
+        f"(categoría: {category or 'general'}, precio: {price or '?'} €).\n"
+        "Recomienda la MEJOR fecha y hora futura (en los próximos 1-4 días, en horario de España) "
+        "cuando más compradores de este tipo de artículo navegan por Wallapop.\n"
+        "Devuelve EXCLUSIVAMENTE un JSON con:\n"
+        "- publish_at: string en formato exacto 'YYYY-MM-DDTHH:MM' (debe ser posterior a la hora actual)\n"
+        "- reason: explicación breve en español (1 frase) de por qué es buena hora.\n"
+    )
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], True)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_scheduled_list(request: Request) -> JSONResponse:
+    jobs = await anyio.to_thread.run_sync(_load_scheduled_jobs)
+    out = [
+        {k: v for k, v in j.items() if k != "photo_paths"}
+        for j in reversed(jobs)
+    ]
+    return JSONResponse({"ok": True, "jobs": out})
+
+
+async def api_scheduled_create(request: Request) -> JSONResponse:
+    form = await request.form()
+    title = str(form.get("title", "")).strip()
+    description = str(form.get("description", "")).strip()
+    price_raw = str(form.get("price", "")).strip()
+    condition = str(form.get("condition", "good")).strip() or "good"
+    category_leaf_id = str(form.get("category_leaf_id", "10088")).strip() or "10088"
+    category_path = str(form.get("category_path", "")).strip()
+    shipping_allowed = str(form.get("shipping_allowed", "true")).lower() in ("true", "1", "yes", "on")
+    max_weight_kg = int(str(form.get("max_weight_kg", "1") or "1"))
+    publish_at = str(form.get("publish_at", "")).strip()
+
+    if not title or not price_raw or not publish_at:
+        return JSONResponse({"ok": False, "error": "Título, precio y fecha/hora son obligatorios."}, status_code=400)
+    try:
+        dt = datetime.fromisoformat(publish_at)
+        publish_ts = dt.timestamp()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Formato de fecha/hora inválido."}, status_code=400)
+
+    photos = form.getlist("photos")
+    if not photos:
+        return JSONResponse({"ok": False, "error": "Sube al menos una foto del artículo."}, status_code=400)
+
+    job_id = secrets.token_hex(6)
+    job_dir = SCHEDULED_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    photo_paths: list[str] = []
+    for idx, upload in enumerate(photos):
+        if not hasattr(upload, "read"):
+            continue
+        raw_bytes = await upload.read()
+        if not raw_bytes:
+            continue
+        ext = Path(getattr(upload, "filename", "photo.jpg") or "photo.jpg").suffix.lower()
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            ext = ".jpg"
+        dest = job_dir / f"photo_{idx}{ext}"
+        dest.write_bytes(raw_bytes)
+        photo_paths.append(str(dest))
+
+    if not photo_paths:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        return JSONResponse({"ok": False, "error": "No se recibieron imágenes válidas."}, status_code=400)
+
+    job = {
+        "id": job_id,
+        "title": title,
+        "description": description,
+        "price": float(price_raw),
+        "condition": condition,
+        "category_leaf_id": category_leaf_id,
+        "category_path": category_path,
+        "shipping_allowed": shipping_allowed,
+        "max_weight_kg": max_weight_kg,
+        "publish_at": publish_at,
+        "publish_at_ts": publish_ts,
+        "photos_count": len(photo_paths),
+        "photo_paths": photo_paths,
+        "status": "pending",
+        "created_at": int(time.time() * 1000),
+    }
+
+    def _save():
+        jobs = _load_scheduled_jobs()
+        jobs.append(job)
+        _save_scheduled_jobs(jobs)
+
+    await anyio.to_thread.run_sync(_save)
+    return JSONResponse({"ok": True, "id": job_id, "publish_at": publish_at})
+
+
+async def api_scheduled_delete(request: Request) -> JSONResponse:
+    job_id = request.path_params["job_id"]
+
+    def _run():
+        jobs = _load_scheduled_jobs()
+        kept = [j for j in jobs if j.get("id") != job_id]
+        _save_scheduled_jobs(kept)
+        shutil.rmtree(SCHEDULED_DIR / job_id, ignore_errors=True)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
+
+
+async def api_scheduled_run_now(request: Request) -> JSONResponse:
+    job_id = request.path_params["job_id"]
+
+    def _run():
+        jobs = _load_scheduled_jobs()
+        for job in jobs:
+            if job.get("id") == job_id:
+                ok, msg = _execute_scheduled_job_sync(job)
+                job["status"] = "published" if ok else "failed"
+                job["result_message"] = msg
+                job["executed_at"] = int(time.time() * 1000)
+                if ok:
+                    shutil.rmtree(SCHEDULED_DIR / job_id, ignore_errors=True)
+                _save_scheduled_jobs(jobs)
+                return {"ok": ok, "message": msg}, (200 if ok else 400)
+        return {"ok": False, "error": "Anuncio programado no encontrado"}, 404
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_ai_improve_item(request: Request) -> JSONResponse:
     body = await request.json()
     title = str(body.get("title", "")).strip()
@@ -1394,6 +1618,11 @@ routes = [
     Route("/api/inbox/bulk-reply", api_bulk_reply, methods=["POST"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
+    Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),
+    Route("/api/scheduled", api_scheduled_list),
+    Route("/api/scheduled", api_scheduled_create, methods=["POST"]),
+    Route("/api/scheduled/{job_id}", api_scheduled_delete, methods=["DELETE"]),
+    Route("/api/scheduled/{job_id}/run", api_scheduled_run_now, methods=["POST"]),
     Route("/api/items", api_items),
     Route("/api/items/publish", api_publish_item, methods=["POST"]),
     Route("/api/items/{item_id}", api_edit_item, methods=["PUT"]),

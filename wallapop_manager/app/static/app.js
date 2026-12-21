@@ -95,7 +95,10 @@ function switchTab(name) {
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
-  if (name === "publish" && state.loggedIn && !state.categories.length) loadCategories();
+  if (name === "publish" && state.loggedIn) {
+    if (!state.categories.length) loadCategories();
+    loadScheduled();
+  }
   if (name === "settings") loadSettings();
 }
 
@@ -871,9 +874,127 @@ function resetPublishForm() {
   $("#pub-cat-results").classList.add("hidden");
   $("#pub-cat-ai-chips").classList.add("hidden");
   $("#pub-cat-ai-chips").innerHTML = "";
+  $("#pub-best-time-reason").classList.add("hidden");
   $("#pub-weight-wrap").classList.remove("hidden");
   selectCategory("10088", "Otros / General");
 }
+
+async function loadScheduled() {
+  const data = await api("scheduled");
+  const card = $("#scheduled-card");
+  if (!data.ok || !data.jobs || !data.jobs.length) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+  $("#scheduled-list").innerHTML = data.jobs
+    .map((j) => {
+      const badge =
+        j.status === "pending" ? "⏳ Pendiente" : j.status === "published" ? "✅ Publicado" : "❌ Error";
+      return `
+        <div class="log-row">
+          <div><strong>${escapeHtml(badge)}</strong> · ${escapeHtml(j.title)} (${j.price} €)</div>
+          <div class="muted">Programado: ${escapeHtml((j.publish_at || "").replace("T", " "))} · ${j.photos_count || 1} foto(s)</div>
+          ${j.result_message ? `<div class="${j.status === "published" ? "log-reply" : "log-warn"}">${escapeHtml(j.result_message)}</div>` : ""}
+          ${
+            j.status === "pending"
+              ? `<div class="sched-actions">
+                   <button type="button" class="btn btn-primary" data-sched-run="${escapeHtml(j.id)}">Publicar ya</button>
+                   <button type="button" class="btn btn-danger" data-sched-del="${escapeHtml(j.id)}">Cancelar</button>
+                 </div>`
+              : `<div class="sched-actions">
+                   <button type="button" class="btn btn-secondary" data-sched-del="${escapeHtml(j.id)}">Quitar</button>
+                 </div>`
+          }
+        </div>`;
+    })
+    .join("");
+  $$("[data-sched-del]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api(`scheduled/${encodeURIComponent(b.dataset.schedDel)}`, { method: "DELETE" });
+      showToast("Eliminado de la cola");
+      loadScheduled();
+    })
+  );
+  $$("[data-sched-run]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      b.textContent = "Publicando...";
+      const res = await api(`scheduled/${encodeURIComponent(b.dataset.schedRun)}/run`, { method: "POST" });
+      showToast(res.ok ? "¡Publicado en Wallapop! 🎉" : (res.message || "Error al publicar"), 4000);
+      loadScheduled();
+      if (res.ok) state.items = [];
+    })
+  );
+}
+
+$("#btn-ai-best-time").addEventListener("click", async () => {
+  const btn = $("#btn-ai-best-time");
+  btn.disabled = true;
+  btn.textContent = "Calculando...";
+  try {
+    const data = await api("ai/best-time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: $("#pub-title").value,
+        price: $("#pub-price").value,
+        category_path: $("#pub-cat-selected").textContent,
+      }),
+    });
+    if (data.ok && data.result && data.result.publish_at) {
+      $("#pub-schedule-at").value = data.result.publish_at.slice(0, 16);
+      const r = $("#pub-best-time-reason");
+      r.textContent = `✨ ${data.result.reason || "Hora óptima sugerida por IA"}`;
+      r.classList.remove("hidden");
+      showToast("Mejor hora sugerida por IA ✨");
+    } else {
+      showToast(data.error || "No se pudo sugerir hora");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ Mejor hora IA";
+  }
+});
+
+$("#btn-schedule-publish").addEventListener("click", async () => {
+  const files = $("#pub-photos").files;
+  if (!files || !files.length) return showToast("Sube al menos una foto");
+  if (!$("#pub-title").value.trim() || !$("#pub-price").value.trim()) {
+    return showToast("Rellena título y precio");
+  }
+  if (!$("#pub-schedule-at").value) {
+    return showToast("Elige fecha y hora (o pulsa ✨ Mejor hora IA)");
+  }
+  const btn = $("#btn-schedule-publish");
+  btn.disabled = true;
+  btn.textContent = "Programando...";
+  try {
+    const fd = new FormData();
+    Array.from(files).forEach((f) => fd.append("photos", f));
+    fd.append("title", $("#pub-title").value);
+    fd.append("price", $("#pub-price").value);
+    fd.append("condition", $("#pub-condition").value);
+    fd.append("category_leaf_id", $("#pub-category").value);
+    fd.append("category_path", $("#pub-cat-selected").textContent);
+    fd.append("description", $("#pub-description").value);
+    fd.append("shipping_allowed", $("#pub-shipping").checked ? "true" : "false");
+    fd.append("max_weight_kg", $("#pub-weight").value);
+    fd.append("publish_at", $("#pub-schedule-at").value);
+
+    const data = await api("scheduled", { method: "POST", body: fd });
+    if (data.ok) {
+      showToast(`📅 Programado para ${data.publish_at.replace("T", " ")} ✓`, 4000);
+      resetPublishForm();
+      loadScheduled();
+    } else {
+      showToast(data.error || "Error al programar");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📅 Programar";
+  }
+});
 
 $("#btn-cancel-publish").addEventListener("click", () => {
   const hasContent =

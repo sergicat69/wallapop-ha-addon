@@ -6,19 +6,19 @@
   <meta name="theme-color" content="#13c1ac" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Wallapop" />
-  <link rel="manifest" href="./manifest.json" />
-  <link rel="icon" type="image/svg+xml" href="./static/icon.svg" />
-  <link rel="apple-touch-icon" href="./static/icon.svg" />
-  <title>Wallapop Manager</title>
-  <link rel="stylesheet" href="./static/style.css?v=1.4.0" />
+  <meta name="apple-mobile-web-app-title" content="FabricadoEn3D" />
+  <link rel="manifest" href="./manifest.json?v=1.5.0" />
+  <link rel="icon" type="image/jpeg" href="./static/logo.jpg" />
+  <link rel="apple-touch-icon" href="./static/logo.jpg" />
+  <title>FabricadoEn3D · Wallapop</title>
+  <link rel="stylesheet" href="./static/style.css?v=1.5.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
   <div id="lock-screen" class="lock-screen hidden">
     <div class="lock-card">
-      <img src="./static/icon.svg" alt="Wallapop" class="lock-logo" />
-      <h1>Wallapop Manager</h1>
+      <img src="./static/logo.jpg" alt="FabricadoEn3D" class="lock-logo" />
+      <h1>FabricadoEn3D</h1>
       <p class="muted">Introduce tu contraseña de acceso</p>
       <form id="lock-form">
         <input id="lock-password" type="password" placeholder="Contraseña" autocomplete="current-password" required />
@@ -32,9 +32,9 @@
   <div id="app" class="app hidden">
     <header class="topbar">
       <div class="topbar-left">
-        <img src="./static/icon.svg" alt="" class="brand-icon" />
+        <img src="./static/logo.jpg" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop <span class="ver-tag">v1.4</span></div>
+          <div class="brand-title">FabricadoEn3D <span class="ver-tag">v1.5</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -157,11 +157,26 @@
             </label>
           </div>
 
+          <div class="schedule-box">
+            <div class="schedule-head">
+              <span>📅 Programar para más tarde (opcional)</span>
+              <button id="btn-ai-best-time" type="button" class="chip chip-ai">✨ Mejor hora IA</button>
+            </div>
+            <input id="pub-schedule-at" type="datetime-local" />
+            <div id="pub-best-time-reason" class="muted small hidden"></div>
+          </div>
+
           <div class="row-2">
             <button id="btn-cancel-publish" type="button" class="btn btn-danger">Cancelar</button>
-            <button id="btn-publish" type="submit" class="btn btn-primary">Publicar en Wallapop</button>
+            <button id="btn-schedule-publish" type="button" class="btn btn-secondary">📅 Programar</button>
           </div>
+          <button id="btn-publish" type="submit" class="btn btn-primary btn-full">Publicar ahora en Wallapop</button>
         </form>
+
+        <div id="scheduled-card" class="card form-stack hidden">
+          <h3>📅 Anuncios programados</h3>
+          <div id="scheduled-list" class="log-list"></div>
+        </div>
       </section>
 
       <!-- TAB: SESIÓN / IA / NOTIFICACIONES -->
@@ -364,6 +379,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=1.4.0"></script>
+  <script src="./static/app.js?v=1.5.0"></script>
 </body>
 </html>

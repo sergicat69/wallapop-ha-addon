@@ -70,7 +70,19 @@ code { background: var(--surface-2); padding: 2px 5px; border-radius: 5px; font-
 }
 .topbar-left { display: flex; align-items: center; gap: 10px; }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
-.brand-icon { width: 34px; height: 34px; border-radius: 10px; }
+.brand-icon { width: 36px; height: 36px; border-radius: 10px; object-fit: cover; background: #fff; }
+.schedule-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.schedule-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.sched-actions { display: flex; gap: 8px; margin-top: 8px; }
+.sched-actions .btn { padding: 6px 10px; font-size: 12px; }
 .brand-title { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 6px; }
 .ver-tag { font-size: 10px; background: var(--surface-2); color: var(--accent); padding: 2px 6px; border-radius: 6px; font-weight: 600; }
 .status-pill { font-size: 12px; color: var(--muted); }

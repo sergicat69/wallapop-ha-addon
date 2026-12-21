@@ -1,16 +1,16 @@
 {
-  "name": "Wallapop Manager",
-  "short_name": "Wallapop",
-  "description": "Gestiona tus chats y anuncios de Wallapop desde el móvil",
+  "name": "FabricadoEn3D · Wallapop",
+  "short_name": "FabricadoEn3D",
+  "description": "Gestiona tus chats, anuncios y publicaciones programadas de Wallapop con IA",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0b1116",
   "theme_color": "#13c1ac",
   "icons": [
     {
-      "src": "./static/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "./static/logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
       "purpose": "any maskable"
     }
   ]

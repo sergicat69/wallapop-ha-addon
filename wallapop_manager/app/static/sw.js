@@ -1,4 +1,4 @@
-const CACHE_NAME = "wp-mgr-v1-4-0";
+const CACHE_NAME = "wp-mgr-v1-5-0";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
@@ -15,8 +15,8 @@ self.addEventListener("push", (e) => {
   e.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
-      icon: "./static/icon.svg",
-      badge: "./static/icon.svg",
+      icon: "./static/logo.jpg",
+      badge: "./static/logo.jpg",
       vibrate: [150, 80, 150],
       data: { url: data.url || "./" },
     })

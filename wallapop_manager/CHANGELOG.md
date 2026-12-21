@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 1.5.0
+- **🎨 Identidad FabricadoEn3D:** logo propio en cabecera, pantalla de bloqueo, icono de la app móvil, notificaciones push e icono del add-on.
+- **🔔 Fix de Web Push (VAPID):** formato de clave privada corregido para `pywebpush` manteniendo tu suscripción actual.
+- **📅 Publicaciones programadas + ✨ Mejor hora IA:** programa anuncios con fecha y hora (o deja que la IA elija la mejor hora) para que la Raspberry los publique sola 24/7 con aviso push.
+
 ## 1.4.0
 - **🔔 Notificaciones push nativas directamente en tu app de Wallapop (Web Push / VAPID):** activa los avisos en tu móvil desde *Ajustes → Notificaciones en esta app* y al pulsarlos se abre directamente tu app.
 
