@@ -1,5 +1,14 @@
 # Historial de cambios
 
+## 2.0.0
+- **🔗 Crear Pedido 3D desde un chat (`🖨️+`):** extrae automáticamente con IA el nombre del cliente, pieza, precio acordado y notas del chat.
+- **💰 Ofertas y contraofertas en el chat:** botones directos para **Aceptar**, **Rechazar** o **Contraofertar** sin abrir la app oficial de Wallapop.
+- **🧮 Presupuestador 3D rápido:** calcula precio recomendado según tus tarifas, redacta el mensaje listo para copiar (con opción IA) y permite pasarlo a *Nuevo pedido 3D* en 1 toque.
+- **❄️ Filtro y seguimiento de clientes fríos (>3 días):** detecta chats sin respuesta y permite seleccionarlos de golpe en *Seguimiento masivo*.
+- **📊 Resumen semanal automático (domingos 21:00):** notificación push con pedidos entregados, beneficio neto, importe sin cobrar y chats gestionados por la IA.
+- **🗣️ Avisos por voz en Alexa Echo:** elige tu altavoz Alexa y horario diurno (ej. 09:00–21:00) desde *Ajustes*.
+- **✨ Historial de novedades** al tocar en la versión (`v2.0`) en la cabecera.
+
 ## 1.6.1
 - **Nuevo icono limpio `app-icon.png`** (solo el extrusor 3D + diamante sin letras, centrado para la máscara circular de Android).
 - **Nuevo icono transparente `badge.png`** para la barra de notificaciones de Android (elimina el cuadrado blanco).

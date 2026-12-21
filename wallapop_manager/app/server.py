@@ -129,6 +129,24 @@ def _seller_rules() -> str:
     return str(_load_settings().get("seller_rules") or default_rules).strip()
 
 
+def _weekly_summary_enabled() -> bool:
+    return bool(_load_settings().get("weekly_summary_enabled", True))
+
+
+def _alexa_service() -> str:
+    return str(_load_settings().get("alexa_service") or "").strip()
+
+
+def _alexa_hours() -> tuple[int, int]:
+    st = _load_settings()
+    try:
+        start_h = max(0, min(23, int(st.get("alexa_start_hour", 9))))
+        end_h = max(0, min(23, int(st.get("alexa_end_hour", 21))))
+        return start_h, end_h
+    except Exception:
+        return 9, 21
+
+
 def _load_autoreply_state() -> dict[str, Any]:
     try:
         if AUTOREPLY_STATE_PATH.exists():
@@ -234,13 +252,47 @@ def _send_webpush_sync(title: str, body: str) -> tuple[int, str]:
     return sent, (f"Enviado a {sent} dispositivo(s)" if sent else (last_err or "Error enviando push"))
 
 
-def _notify_all_sync(title: str, message: str) -> None:
+def _send_alexa_tts_sync(message: str, ignore_hours: bool = False) -> tuple[bool, str]:
+    svc = _alexa_service()
+    if not SUPERVISOR_TOKEN or not svc:
+        return False, "Alexa no configurada."
+    if not ignore_hours:
+        now_h = datetime.now().hour
+        start_h, end_h = _alexa_hours()
+        if start_h <= end_h:
+            if not (start_h <= now_h < end_h):
+                return False, "Fuera de horario diurno de Alexa."
+        else:
+            if not (now_h >= start_h or now_h < end_h):
+                return False, "Fuera de horario diurno de Alexa."
+    svc_clean = svc.replace("notify.", "", 1) if svc.startswith("notify.") else svc
+    url = f"http://supervisor/core/api/services/notify/{svc_clean}"
+    body = json.dumps({"message": message, "data": {"type": "tts"}}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return 200 <= r.status < 300, "Aviso enviado a Alexa"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _notify_all_sync(title: str, message: str, alexa_text: str = "") -> None:
     try:
         _send_webpush_sync(title, message)
     except Exception:
         pass
     if _notify_service() and SUPERVISOR_TOKEN:
         _send_ha_notification_sync(title, message)
+    if alexa_text and _alexa_service() and SUPERVISOR_TOKEN:
+        _send_alexa_tts_sync(alexa_text)
 
 
 # --- Auth ---
@@ -551,6 +603,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                             _notify_all_sync(
                                 f"🤖 IA respondió a {buyer}",
                                 f"{item_title}: «{reply_text[:120]}»",
+                                alexa_text=f"Wallapop. La inteligencia artificial ha respondido a {buyer} sobre {item_title}.",
                             )
                 elif decision == "check_and_confirm":
                     if uncertain_mode == "check_and_confirm" and reply_text:
@@ -561,12 +614,14 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                         _notify_all_sync(
                             f"⚠️ Pendiente de confirmar · {buyer}",
                             f"{item_title}: {summary[:140]}",
+                            alexa_text=f"Atención en Wallapop. {buyer} pregunta algo sobre {item_title} que tienes que confirmar.",
                         )
                 else:
                     if notify_on:
                         _notify_all_sync(
                             f"💬 Wallapop (requiere tu respuesta) · {buyer}",
                             f"{item_title}: {incoming_text[:140]}",
+                            alexa_text=f"Tienes un mensaje importante de {buyer} en Wallapop sobre {item_title}.",
                         )
 
                 entry = {
@@ -584,6 +639,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                 _notify_all_sync(
                     f"💬 Wallapop · {buyer}",
                     f"{item_title}: {incoming_text[:140]}",
+                    alexa_text=f"Nuevo mensaje en Wallapop de {buyer} sobre {item_title}.",
                 )
 
         st["processed_ids"] = list(processed)
@@ -662,13 +718,58 @@ def _check_scheduled_jobs_sync() -> None:
         _save_scheduled_jobs(jobs[-30:])
 
 
+def _build_weekly_summary_sync() -> tuple[str, str]:
+    data = _load_orders_3d()
+    rates = data["rates"]
+    enriched = [_compute_order_metrics(o, rates) for o in data["orders"]]
+    week_ago_ms = int((time.time() - 7 * 86400) * 1000)
+
+    deliv_week = [
+        o for o in enriched
+        if o.get("status") == "delivered" and int(o.get("updated_at") or o.get("created_at") or 0) >= week_ago_ms
+    ]
+    profit_week = round(sum(o["profit"] for o in deliv_week), 2)
+    unpaid_total = round(
+        sum(float(o.get("price") or 0) for o in enriched if o.get("status") != "cancelled" and not o.get("paid", False)),
+        2,
+    )
+    in_prog = sum(1 for o in enriched if o.get("status") == "in_progress")
+    ar_logs = _load_autoreply_state().get("logs") or []
+    ai_week = sum(1 for l in ar_logs if int(l.get("ts") or 0) >= week_ago_ms and l.get("reply_sent"))
+
+    title = "📊 Resumen semanal · FabricadoEn3D"
+    body = (
+        f"Entregados: {len(deliv_week)} (+{profit_week:.2f} € beneficio) · "
+        f"En curso: {in_prog} · Sin cobrar: {unpaid_total:.2f} € · "
+        f"Chats IA: {ai_week}"
+    )
+    return title, body
+
+
+def _check_weekly_summary_sync() -> None:
+    if not _weekly_summary_enabled():
+        return
+    now = datetime.now()
+    # Sunday (weekday == 6) at 21:00 or later
+    if now.weekday() != 6 or now.hour < 21:
+        return
+    iso_week = f"{now.isocalendar().year}-W{now.isocalendar().week:02d}"
+    st = _load_settings()
+    if st.get("last_weekly_summary_week") == iso_week:
+        return
+    title, body = _build_weekly_summary_sync()
+    _notify_all_sync(title, body)
+    _save_settings({"last_weekly_summary_week": iso_week})
+
+
 async def _background_watcher() -> None:
     last_chat_poll = 0.0
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
+        await anyio.to_thread.run_sync(_check_weekly_summary_sync)
         mins = _poll_minutes()
         has_push = bool(_WEBPUSH_LIB_OK and (_load_or_create_webpush().get("subscriptions") or []))
-        if mins > 0 or _auto_reply_enabled() or has_push:
+        if mins > 0 or _auto_reply_enabled() or has_push or bool(_alexa_service()):
             interval = max(60, (mins if mins > 0 else 2) * 60)
             if time.time() - last_chat_poll >= interval:
                 await anyio.to_thread.run_sync(_poll_once_sync, False)
@@ -753,6 +854,17 @@ async def api_auth_logout(request: Request) -> JSONResponse:
 
 # --- Wallapop Status, Settings & Session ---
 
+async def api_changelog(request: Request) -> JSONResponse:
+    candidates = [
+        Path("/app/CHANGELOG.md"),
+        Path(__file__).resolve().parent.parent / "CHANGELOG.md",
+    ]
+    for p in candidates:
+        if p.exists():
+            return JSONResponse({"ok": True, "markdown": p.read_text(encoding="utf-8")})
+    return JSONResponse({"ok": True, "markdown": "## 2.0.0\n- Última versión activa."})
+
+
 async def api_status(request: Request) -> JSONResponse:
     def _run():
         info = session_info()
@@ -771,7 +883,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.6.1",
+            "version": "2.0.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -791,16 +903,23 @@ async def api_status(request: Request) -> JSONResponse:
 async def api_settings_get(request: Request) -> JSONResponse:
     def _run():
         st = _load_autoreply_state()
+        all_svcs = _list_ha_notify_services_sync()
+        start_h, end_h = _alexa_hours()
         return {
             "ok": True,
             "ai_enabled": bool(_gemini_key()),
             "auto_reply_enabled": _auto_reply_enabled(),
             "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
             "seller_rules": _seller_rules(),
+            "weekly_summary_enabled": _weekly_summary_enabled(),
             "auto_reply_logs": (st.get("logs") or [])[:15],
             "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
-            "notify_services": _list_ha_notify_services_sync(),
+            "notify_services": all_svcs,
+            "alexa_service": _alexa_service(),
+            "alexa_start_hour": start_h,
+            "alexa_end_hour": end_h,
+            "alexa_services": [s for s in all_svcs if "alexa_media" in s],
         }
 
     return JSONResponse(await anyio.to_thread.run_sync(_run))
@@ -821,6 +940,14 @@ async def api_settings_save(request: Request) -> JSONResponse:
             updates["auto_reply_uncertain_mode"] = mode
     if "seller_rules" in body:
         updates["seller_rules"] = str(body["seller_rules"] or "").strip()
+    if "weekly_summary_enabled" in body:
+        updates["weekly_summary_enabled"] = bool(body["weekly_summary_enabled"])
+    if "alexa_service" in body:
+        updates["alexa_service"] = str(body["alexa_service"] or "").strip()
+    if "alexa_start_hour" in body:
+        updates["alexa_start_hour"] = max(0, min(23, int(body["alexa_start_hour"] or 9)))
+    if "alexa_end_hour" in body:
+        updates["alexa_end_hour"] = max(0, min(23, int(body["alexa_end_hour"] or 21)))
     if "notify_service" in body:
         updates["notify_service"] = str(body["notify_service"] or "").strip()
     if "poll_interval_minutes" in body:
@@ -839,6 +966,24 @@ async def api_settings_save(request: Request) -> JSONResponse:
             "poll_interval_minutes": _poll_minutes(),
         }
     )
+
+
+async def api_weekly_summary_test(request: Request) -> JSONResponse:
+    def _run():
+        title, body = _build_weekly_summary_sync()
+        _notify_all_sync(title, body)
+        return {"ok": True, "title": title, "body": body}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_alexa_test(request: Request) -> JSONResponse:
+    ok, msg = await anyio.to_thread.run_sync(
+        _send_alexa_tts_sync,
+        "Prueba de FabricadoEn3D en Wallapop. Los avisos por voz están funcionando correctamente.",
+        True,
+    )
+    return JSONResponse({"ok": ok, "message": msg}, status_code=(200 if ok else 400))
 
 
 async def api_autoreply_run_now(request: Request) -> JSONResponse:
@@ -1042,16 +1187,24 @@ async def api_conversation(request: Request) -> JSONResponse:
             raw_msgs = data.get("messages", []) if isinstance(data, dict) else data
             if isinstance(raw_msgs, dict):
                 raw_msgs = raw_msgs.get("messages", [])
-            msgs = [
-                {
-                    "id": m.get("id"),
-                    "text": m.get("text", ""),
-                    "from_self": bool(m.get("from_self", False)),
-                    "timestamp": m.get("timestamp", 0),
-                    "type": m.get("type", "text"),
-                }
-                for m in raw_msgs
-            ]
+            msgs = []
+            for m in raw_msgs:
+                offer_id = None
+                payload_str = str(m.get("payload") or "")
+                if "/offer/" in payload_str:
+                    match = re.search(r"/offer/([0-9a-fA-F-]+)", payload_str)
+                    if match:
+                        offer_id = match.group(1)
+                msgs.append(
+                    {
+                        "id": m.get("id"),
+                        "text": m.get("text", ""),
+                        "from_self": bool(m.get("from_self", False)),
+                        "timestamp": m.get("timestamp", 0),
+                        "type": m.get("type", "text"),
+                        "offer_id": offer_id,
+                    }
+                )
             msgs.sort(key=lambda x: x["timestamp"])
             return {"ok": True, "messages": msgs}, 200
         except Exception as exc:
@@ -1084,6 +1237,112 @@ async def api_reply(request: Request) -> JSONResponse:
             return {"ok": False, "error": str(exc)}, 500
 
     payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_offer_respond(request: Request) -> JSONResponse:
+    offer_id = request.path_params["offer_id"]
+    body = await request.json()
+    action = str(body.get("action") or "").strip().lower()
+    if action not in ("accept", "decline"):
+        return JSONResponse({"ok": False, "error": "Acción inválida (accept/decline)"}, status_code=400)
+
+    def _run():
+        try:
+            client = _get_client()
+            resp = client.offer_response(offer_id, action)
+            return _json_from_resp(resp), (200 if resp.ok else 400)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_offer_counter(request: Request) -> JSONResponse:
+    offer_id = request.path_params["offer_id"]
+    body = await request.json()
+    try:
+        amount = float(body.get("amount"))
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Importe inválido"}, status_code=400)
+
+    def _run():
+        try:
+            client = _get_client()
+            resp = client.counter_offer(offer_id, amount)
+            return _json_from_resp(resp), (200 if resp.ok else 400)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_extract_order(request: Request) -> JSONResponse:
+    body = await request.json()
+    item_title = str(body.get("item_title") or "").strip()
+    item_price = body.get("item_price") or 0
+    buyer_name = str(body.get("buyer_name") or "").strip()
+    messages = body.get("messages") or []
+
+    if not _gemini_key():
+        return JSONResponse(
+            {
+                "ok": True,
+                "result": {
+                    "title": item_title or "Encargo 3D",
+                    "client": buyer_name,
+                    "price": float(item_price or 0),
+                    "notes": "",
+                },
+            }
+        )
+
+    transcript = "\n".join(
+        f"{'Vendedor' if m.get('from_self') else buyer_name}: {m.get('text', '')}"
+        for m in messages[-15:]
+        if m.get("text")
+    )
+    prompt = (
+        "Extrae los datos de un pedido de impresión 3D a partir de este chat de Wallapop.\n"
+        f"Anuncio: {item_title} ({item_price} €)\n"
+        f"Comprador: {buyer_name}\n"
+        f"Chat:\n{transcript}\n\n"
+        "Devuelve EXCLUSIVAMENTE un JSON con:\n"
+        "- title: nombre concreto de la pieza o encargo en español\n"
+        "- client: nombre del comprador\n"
+        "- price: precio acordado en euros (número; si no se pactó otro, usa el del anuncio)\n"
+        "- notes: resumen breve de color, medidas, fecha límite o detalles pedidos por el cliente\n"
+    )
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], True)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_quote_message(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title") or "la pieza").strip()
+    price = body.get("price") or 0
+    hours = body.get("print_hours") or 0
+    material = str(body.get("material") or "PLA").strip()
+
+    if not _gemini_key():
+        return JSONResponse(
+            {
+                "ok": True,
+                "text": f"¡Hola! El presupuesto para {title} impreso en {material} sería de {price} €. En 24-48h lo tendrías listo, dime si te encaja 😊",
+            }
+        )
+
+    prompt = (
+        f"Redacta un mensaje corto, cercano y profesional para Wallapop España dando presupuesto de impresión 3D:\n"
+        f"- Pieza: {title}\n"
+        f"- Precio: {price} €\n"
+        f"- Material: {material}\n"
+        f"- Tiempo de impresión aprox.: {hours} h\n"
+        "Devuelve solo el mensaje listo para enviar (1-3 frases, con 1 emoji como mucho, sin comillas)."
+    )
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], False)
     return JSONResponse(payload, status_code=status)
 
 
@@ -1764,9 +2023,12 @@ routes = [
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/status", api_status),
+    Route("/api/changelog", api_changelog),
     Route("/api/settings", api_settings_get),
     Route("/api/settings", api_settings_save, methods=["POST"]),
     Route("/api/autoreply/run", api_autoreply_run_now, methods=["POST"]),
+    Route("/api/weekly-summary/test", api_weekly_summary_test, methods=["POST"]),
+    Route("/api/alexa/test", api_alexa_test, methods=["POST"]),
     Route("/api/notify/test", api_notify_test, methods=["POST"]),
     Route("/api/push/vapid-public-key", api_push_vapid),
     Route("/api/push/subscribe", api_push_subscribe, methods=["POST"]),
@@ -1779,6 +2041,10 @@ routes = [
     Route("/api/conversations/{conv_id}", api_conversation),
     Route("/api/conversations/{conv_id}/reply", api_reply, methods=["POST"]),
     Route("/api/conversations/{conv_id}/ai-suggest", api_ai_suggest, methods=["POST"]),
+    Route("/api/offers/{offer_id}/respond", api_offer_respond, methods=["POST"]),
+    Route("/api/offers/{offer_id}/counter", api_offer_counter, methods=["POST"]),
+    Route("/api/ai/extract-order", api_ai_extract_order, methods=["POST"]),
+    Route("/api/ai/quote-message", api_ai_quote_message, methods=["POST"]),
     Route("/api/inbox/bulk-reply", api_bulk_reply, methods=["POST"]),
     Route("/api/orders3d", api_orders_3d_list),
     Route("/api/orders3d", api_orders_3d_save, methods=["POST"]),

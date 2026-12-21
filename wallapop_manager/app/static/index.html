@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=1.6.1" />
+  <link rel="stylesheet" href="./static/style.css?v=2.0.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <span class="ver-tag">v1.6.1</span></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.0</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -51,7 +51,10 @@
         <div class="dash-hero">
           <div class="dash-hero-top">
             <span class="muted small">Beneficio de entregados</span>
-            <button id="btn-open-rates" type="button" class="rates-pill">Tarifas de coste</button>
+            <div class="dash-hero-btns">
+              <button id="btn-open-quote" type="button" class="rates-pill quote-pill">🧮 Presupuesto</button>
+              <button id="btn-open-rates" type="button" class="rates-pill">Tarifas</button>
+            </div>
           </div>
           <div id="dash-profit" class="dash-big-num">0,00 €</div>
           <div class="dash-metrics">
@@ -95,6 +98,7 @@
           <button class="pill active" data-filter="all">Todos</button>
           <button class="pill" data-filter="unread">Sin leer</button>
           <button class="pill" data-filter="need_reply">Por contestar</button>
+          <button class="pill" data-filter="cold">❄️ Fríos (&gt;3d)</button>
           <button class="pill" data-filter="waiting">Esperando</button>
         </div>
         <div id="chats-list" class="list"></div>
@@ -262,7 +266,14 @@
             <span>Tus reglas de vendedor (para que conteste como tú)</span>
             <textarea id="set-seller-rules" rows="3" placeholder="Ej. Recogida en Santa Perpètua de Mogoda, también hago envíos. Precios poco negociables."></textarea>
           </label>
-          <button id="btn-run-autoreply" type="button" class="btn btn-secondary btn-full">⚡ Comprobar chats nuevos ahora</button>
+          <label class="field checkbox-field inline-check">
+            <input id="set-weekly-summary" type="checkbox" checked />
+            <span>📊 Resumen semanal automático (domingos 21:00)</span>
+          </label>
+          <div class="row-2">
+            <button id="btn-run-autoreply" type="button" class="btn btn-secondary">⚡ Revisar chats</button>
+            <button id="btn-test-weekly" type="button" class="btn btn-secondary">📊 Probar resumen</button>
+          </div>
 
           <div id="ha-notify-box" class="form-stack hidden">
             <div class="divider"></div>
@@ -276,7 +287,8 @@
             <label class="field">
               <span>Comprobar mensajes nuevos cada</span>
               <select id="set-poll-mins">
-                <option value="0">Desactivado</option>
+                <option value="0">Automático (2 min)</option>
+                <option value="1">1 minuto</option>
                 <option value="2">2 minutos</option>
                 <option value="5">5 minutos</option>
                 <option value="10">10 minutos</option>
@@ -284,7 +296,27 @@
                 <option value="30">30 minutos</option>
               </select>
             </label>
-            <button id="btn-test-notify" type="button" class="btn btn-secondary btn-full">Probar aviso en mi móvil</button>
+            <button id="btn-test-notify" type="button" class="btn btn-secondary btn-full">Probar aviso en mi móvil (HA)</button>
+
+            <div class="divider"></div>
+            <h3>🗣️ Avisos por voz en Alexa</h3>
+            <label class="field">
+              <span>Altavoz Alexa Echo</span>
+              <select id="set-alexa-service">
+                <option value="">Desactivado</option>
+              </select>
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>Desde las (hora)</span>
+                <input id="set-alexa-start" type="number" min="0" max="23" value="9" />
+              </label>
+              <label class="field">
+                <span>Hasta las (hora)</span>
+                <input id="set-alexa-end" type="number" min="0" max="23" value="21" />
+              </label>
+            </div>
+            <button id="btn-test-alexa" type="button" class="btn btn-secondary btn-full">🗣️ Probar voz en Alexa</button>
           </div>
           <button id="btn-save-settings" type="button" class="btn btn-primary btn-full">Guardar IA, auto-piloto y avisos</button>
         </div>
@@ -346,6 +378,7 @@
         <div id="chat-modal-user" class="modal-title">Chat</div>
         <div id="chat-modal-item" class="modal-subtitle">Artículo</div>
       </div>
+      <button id="btn-chat-to-order" class="icon-btn" title="Crear pedido 3D desde este chat">🖨️+</button>
     </div>
     <div id="chat-messages" class="chat-messages"></div>
     <div class="quick-replies">
@@ -371,10 +404,15 @@
       </div>
     </div>
     <div class="modal-body form-stack">
-      <label class="field">
-        <span>Filtrar por artículo</span>
-        <select id="bulk-item-select"></select>
-      </label>
+      <div class="row-2">
+        <label class="field">
+          <span>Filtrar por artículo</span>
+          <select id="bulk-item-select"></select>
+        </label>
+        <div class="field" style="justify-content:flex-end;">
+          <button id="btn-bulk-select-cold" type="button" class="btn btn-secondary">❄️ Marcar fríos (&gt;3d)</button>
+        </div>
+      </div>
       <div id="bulk-targets" class="bulk-list"></div>
       <label class="field">
         <span>Mensaje a enviar</span>
@@ -531,8 +569,70 @@
     </div>
   </div>
 
+  <!-- 3D QUOTE CALCULATOR MODAL -->
+  <div id="quote-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="quote-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">🧮 Presupuestador 3D</div>
+        <div class="modal-subtitle">Calcula precio y redacta el mensaje listo para Wallapop</div>
+      </div>
+    </div>
+    <div class="modal-body form-stack">
+      <label class="field">
+        <span>Pieza / encargo</span>
+        <input id="q-title" type="text" placeholder="Ej. Soporte pared mando PS5" />
+      </label>
+      <div class="row-2">
+        <label class="field">
+          <span>Gramos filamento</span>
+          <input id="q-grams" type="number" step="1" min="0" value="80" />
+        </label>
+        <label class="field">
+          <span>Horas impresión</span>
+          <input id="q-hours" type="number" step="0.5" min="0" value="3" />
+        </label>
+      </div>
+      <div class="row-2">
+        <label class="field">
+          <span>Tu tiempo (min)</span>
+          <input id="q-labor" type="number" step="5" min="0" value="15" />
+        </label>
+        <label class="field">
+          <span>Beneficio deseado (€)</span>
+          <input id="q-margin" type="number" step="1" min="0" value="10" />
+        </label>
+      </div>
+      <div class="calc-preview">
+        <div><span>Coste real:</span> <strong id="q-cost">0,00 €</strong></div>
+        <div><span>Precio sugerido:</span> <strong id="q-price" class="accent-txt">0 €</strong></div>
+      </div>
+      <label class="field">
+        <span>Mensaje listo para enviar al cliente</span>
+        <textarea id="q-message" rows="4"></textarea>
+      </label>
+      <div class="row-2">
+        <button id="btn-q-ai" type="button" class="btn btn-ai">✨ Redactar con IA</button>
+        <button id="btn-q-copy" type="button" class="btn btn-primary">📋 Copiar texto</button>
+      </div>
+      <button id="btn-q-to-order" type="button" class="btn btn-orange btn-full">+ Pasar a Nuevo pedido 3D</button>
+    </div>
+  </div>
+
+  <!-- CHANGELOG / NOVEDADES MODAL -->
+  <div id="changelog-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="changelog-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">✨ Novedades de FabricadoEn3D</div>
+        <div class="modal-subtitle">Historial de versiones</div>
+      </div>
+    </div>
+    <div id="changelog-body" class="modal-body changelog-body"></div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=1.6.1"></script>
+  <script src="./static/app.js?v=2.0.0"></script>
 </body>
 </html>

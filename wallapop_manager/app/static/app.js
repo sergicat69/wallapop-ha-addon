@@ -22,7 +22,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker
-    .register("./sw.js?v=1.6.1")
+    .register("./sw.js?v=2.0.0")
     .then((reg) => reg.update())
     .catch(() => {});
 }
@@ -228,6 +228,7 @@ async function loadSettings() {
   $("#set-auto-reply").checked = Boolean(data.auto_reply_enabled);
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
+  $("#set-weekly-summary").checked = data.weekly_summary_enabled !== false;
 
   const logCard = $("#autoreply-log-card");
   const logs = data.auto_reply_logs || [];
@@ -262,6 +263,14 @@ async function loadSettings() {
         .map((s) => `<option value="${escapeHtml(s)}"${s === data.notify_service ? " selected" : ""}>${escapeHtml(s)}</option>`)
         .join("");
     $("#set-poll-mins").value = String(data.poll_interval_minutes || 0);
+    const alexaSel = $("#set-alexa-service");
+    const alexas = data.alexa_services || [];
+    alexaSel.innerHTML = `<option value="">Desactivado</option>` +
+      alexas
+        .map((s) => `<option value="${escapeHtml(s)}"${s === data.alexa_service ? " selected" : ""}>${escapeHtml(s.replace("notify.alexa_media_", "Alexa · "))}</option>`)
+        .join("");
+    $("#set-alexa-start").value = String(data.alexa_start_hour ?? 9);
+    $("#set-alexa-end").value = String(data.alexa_end_hour ?? 21);
   } else {
     notifyBox.classList.add("hidden");
   }
@@ -273,10 +282,14 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_reply_enabled: $("#set-auto-reply").checked,
     auto_reply_uncertain_mode: $("#set-uncertain-mode").value,
     seller_rules: $("#set-seller-rules").value.trim(),
+    weekly_summary_enabled: $("#set-weekly-summary").checked,
   };
   if (!$("#ha-notify-box").classList.contains("hidden")) {
     payload.notify_service = $("#set-notify-service").value;
     payload.poll_interval_minutes = Number($("#set-poll-mins").value || 0);
+    payload.alexa_service = $("#set-alexa-service").value;
+    payload.alexa_start_hour = Number($("#set-alexa-start").value || 9);
+    payload.alexa_end_hour = Number($("#set-alexa-end").value || 21);
   }
   const data = await api("settings", {
     method: "POST",
@@ -320,6 +333,16 @@ $("#btn-test-notify").addEventListener("click", async () => {
   showToast(data.ok ? "Aviso de prueba enviado al móvil ✓" : (data.message || "Guarda primero tu dispositivo"));
 });
 
+$("#btn-test-weekly").addEventListener("click", async () => {
+  const data = await api("weekly-summary/test", { method: "POST" });
+  showToast(data.ok ? `Resumen enviado: ${data.body}` : "Error enviando resumen", 4500);
+});
+
+$("#btn-test-alexa").addEventListener("click", async () => {
+  const data = await api("alexa/test", { method: "POST" });
+  showToast(data.ok ? "Aviso de voz enviado a Alexa 🗣️" : (data.message || "Guarda primero un altavoz Alexa"), 3800);
+});
+
 function updateBadge(n) {
   const b = $("#unread-badge");
   if (n > 0) {
@@ -347,10 +370,17 @@ async function loadInbox() {
 function renderInbox() {
   const q = ($("#chat-search").value || "").toLowerCase().trim();
   const list = $("#chats-list");
+  const threeDaysMs = 3 * 86400 * 1000;
   const filtered = state.conversations.filter((c) => {
     if (state.chatFilter === "unread" && !(c.unread > 0)) return false;
     if (state.chatFilter === "need_reply" && c.last_message.from_self) return false;
     if (state.chatFilter === "waiting" && !c.last_message.from_self) return false;
+    if (state.chatFilter === "cold") {
+      const age = Date.now() - (c.last_message.timestamp || 0);
+      if (!c.item.is_mine || c.item.status !== "published" || !c.last_message.from_self || age < threeDaysMs) {
+        return false;
+      }
+    }
     if (q) {
       const hay = `${c.item.title || ""} ${c.with_user.name || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -432,11 +462,98 @@ function renderMessages() {
   box.innerHTML = deduped
     .map((m) => {
       const cls = m.type !== "text" ? "sys" : m.from_self ? "me" : "them";
-      return `<div class="bubble ${cls}">${escapeHtml(m.text)}</div>`;
+      const isIncomingOffer =
+        m.offer_id &&
+        /ha hecho una (oferta|contraoferta)/i.test(m.text || "") &&
+        !/^Has hecho/i.test(m.text || "");
+      const offerBtns = isIncomingOffer
+        ? `<div class="offer-actions">
+             <button type="button" class="btn btn-primary" data-offer-accept="${escapeHtml(m.offer_id)}">✅ Aceptar</button>
+             <button type="button" class="btn btn-secondary" data-offer-counter="${escapeHtml(m.offer_id)}">💶 Contraofertar</button>
+             <button type="button" class="btn btn-danger" data-offer-decline="${escapeHtml(m.offer_id)}">❌ Rechazar</button>
+           </div>`
+        : "";
+      return `<div class="bubble ${cls}">${escapeHtml(m.text)}${offerBtns}</div>`;
     })
     .join("");
+  $$("[data-offer-accept]").forEach((b) =>
+    b.addEventListener("click", () => handleOfferAction(b.dataset.offerAccept, "accept"))
+  );
+  $$("[data-offer-decline]").forEach((b) =>
+    b.addEventListener("click", () => handleOfferAction(b.dataset.offerDecline, "decline"))
+  );
+  $$("[data-offer-counter]").forEach((b) =>
+    b.addEventListener("click", () => handleOfferCounter(b.dataset.offerCounter))
+  );
   box.scrollTop = box.scrollHeight;
 }
+
+async function handleOfferAction(offerId, action) {
+  const label = action === "accept" ? "aceptar" : "rechazar";
+  if (!confirm(`¿Seguro que quieres ${label} esta oferta?`)) return;
+  const data = await api(`offers/${encodeURIComponent(offerId)}/respond`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+  if (data.ok) {
+    showToast(action === "accept" ? "Oferta aceptada ✅" : "Oferta rechazada");
+    if (state.activeConv) openChat(state.activeConv.id);
+  } else {
+    showToast(data.error || "No se pudo responder a la oferta (puede haber caducado)", 4000);
+  }
+}
+
+async function handleOfferCounter(offerId) {
+  const val = prompt("¿Qué contraoferta (€) quieres enviar?");
+  if (!val || isNaN(Number(val))) return;
+  const data = await api(`offers/${encodeURIComponent(offerId)}/counter`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ amount: Number(val) }),
+  });
+  if (data.ok) {
+    showToast(`Contraoferta de ${val} € enviada ✓`);
+    if (state.activeConv) openChat(state.activeConv.id);
+  } else {
+    showToast(data.error || "No se pudo enviar la contraoferta", 4000);
+  }
+}
+
+$("#btn-chat-to-order").addEventListener("click", async () => {
+  if (!state.activeConv) return;
+  const btn = $("#btn-chat-to-order");
+  btn.disabled = true;
+  showToast("Extrayendo datos del pedido con IA...");
+  try {
+    const data = await api("ai/extract-order", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        item_title: state.activeConv.item.title,
+        item_price: state.activeConv.item.price,
+        buyer_name: state.activeConv.with_user.name,
+        messages: state.activeMessages,
+      }),
+    });
+    const r = (data.ok && data.result) || {
+      title: state.activeConv.item.title,
+      client: state.activeConv.with_user.name,
+      price: state.activeConv.item.price || 0,
+      notes: "",
+    };
+    $("#chat-modal").classList.add("hidden");
+    switchTab("dashboard");
+    openOrderModal(null);
+    $("#ord-title").value = r.title || state.activeConv.item.title || "";
+    $("#ord-client").value = r.client || state.activeConv.with_user.name || "";
+    $("#ord-price").value = r.price ?? state.activeConv.item.price ?? "";
+    $("#ord-notes").value = r.notes || "";
+    updateOrderLiveCalc();
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $("#chat-back").addEventListener("click", () => {
   $("#chat-modal").classList.add("hidden");
@@ -564,6 +681,21 @@ function renderBulkTargets() {
 
 $("#bulk-item-select").addEventListener("change", renderBulkTargets);
 $("#bulk-back").addEventListener("click", () => $("#bulk-modal").classList.add("hidden"));
+
+$("#btn-bulk-select-cold").addEventListener("click", () => {
+  const threeDaysMs = 3 * 86400 * 1000;
+  let count = 0;
+  $$(".bulk-check").forEach((chk) => {
+    const conv = state.conversations.find((c) => c.id === chk.value);
+    const isCold =
+      conv &&
+      conv.last_message.from_self &&
+      Date.now() - (conv.last_message.timestamp || 0) >= threeDaysMs;
+    chk.checked = Boolean(isCold);
+    if (isCold) count++;
+  });
+  showToast(count ? `${count} chats fríos (>3 días) marcados ❄️` : "No hay chats fríos (>3 días) aquí");
+});
 
 $("#btn-send-bulk").addEventListener("click", async () => {
   const ids = $$(".bulk-check:checked").map((x) => x.value);
@@ -1293,6 +1425,118 @@ $("#btn-open-rates").addEventListener("click", () => {
 });
 
 $("#rates-back").addEventListener("click", () => $("#rates-modal").classList.add("hidden"));
+
+// --- 3D Quote Calculator ---
+function updateQuoteCalc() {
+  const r = state.rates3d;
+  const grams = Number($("#q-grams").value || 0);
+  const hours = Number($("#q-hours").value || 0);
+  const labor = Number($("#q-labor").value || 0);
+  const margin = Number($("#q-margin").value || 0);
+  const extra = Number(r.packaging_eur ?? 0.5);
+  const cost =
+    (grams / 1000) * Number(r.filament_eur_kg || 11) +
+    hours * Number(r.electricity_eur_h || 0.06) +
+    hours * Number(r.wear_eur_h || 0.15) +
+    (labor / 60) * Number(r.labor_eur_h || 10) +
+    extra;
+  const suggested = Math.max(1, Math.ceil(cost + margin));
+  $("#q-cost").textContent = fmtEur(cost);
+  $("#q-price").textContent = `${suggested} €`;
+  const piece = $("#q-title").value.trim() || "la pieza";
+  $("#q-message").value = `¡Hola! El presupuesto para ${piece} impreso en 3D (PLA de alta calidad) sería de ${suggested} €. En 24-48h lo tendrías listo, cualquier cosa me dices 😊`;
+  return { cost, suggested, grams, hours, labor, extra };
+}
+
+["#q-title", "#q-grams", "#q-hours", "#q-labor", "#q-margin"].forEach((sel) =>
+  $(sel).addEventListener("input", updateQuoteCalc)
+);
+
+$("#btn-open-quote").addEventListener("click", () => {
+  updateQuoteCalc();
+  $("#quote-modal").classList.remove("hidden");
+});
+$("#quote-back").addEventListener("click", () => $("#quote-modal").classList.add("hidden"));
+
+$("#btn-q-ai").addEventListener("click", async () => {
+  const btn = $("#btn-q-ai");
+  const { suggested, hours } = updateQuoteCalc();
+  btn.disabled = true;
+  btn.textContent = "Redactando...";
+  try {
+    const data = await api("ai/quote-message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: $("#q-title").value.trim() || "la pieza",
+        price: suggested,
+        print_hours: hours,
+        material: "PLA",
+      }),
+    });
+    if (data.ok && data.text) {
+      $("#q-message").value = data.text;
+      showToast("Mensaje mejorado con IA ✨");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ Redactar con IA";
+  }
+});
+
+$("#btn-q-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("#q-message").value);
+    showToast("Presupuesto copiado al portapapeles 📋");
+  } catch {
+    $("#q-message").select();
+    document.execCommand("copy");
+    showToast("Presupuesto copiado 📋");
+  }
+});
+
+$("#btn-q-to-order").addEventListener("click", () => {
+  const { suggested, grams, hours, labor, extra } = updateQuoteCalc();
+  const title = $("#q-title").value.trim() || "Encargo 3D";
+  $("#quote-modal").classList.add("hidden");
+  openOrderModal(null);
+  $("#ord-title").value = title;
+  $("#ord-price").value = suggested;
+  $("#ord-grams").value = grams;
+  $("#ord-hours").value = hours;
+  $("#ord-labor").value = labor;
+  $("#ord-extra").value = extra;
+  updateOrderLiveCalc();
+});
+
+// --- Changelog Modal ---
+function renderSimpleMarkdown(md) {
+  const lines = String(md || "").split(/\r?\n/);
+  let html = "";
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("# ")) continue;
+    if (line.startsWith("## ")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<h2>Versión ${escapeHtml(line.slice(3))}</h2>`;
+    } else if (line.startsWith("- ")) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      const item = escapeHtml(line.slice(2)).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`(.+?)`/g, "<code>$1</code>");
+      html += `<li>${item}</li>`;
+    }
+  }
+  if (inList) html += "</ul>";
+  return html || "<p class='muted'>Sin novedades registradas.</p>";
+}
+
+$("#btn-version").addEventListener("click", async () => {
+  $("#changelog-body").innerHTML = `<div class="empty">Cargando novedades...</div>`;
+  $("#changelog-modal").classList.remove("hidden");
+  const data = await api("changelog");
+  $("#changelog-body").innerHTML = renderSimpleMarkdown(data.markdown || "");
+});
+$("#changelog-back").addEventListener("click", () => $("#changelog-modal").classList.add("hidden"));
 
 $("#rates-form").addEventListener("submit", async (e) => {
   e.preventDefault();

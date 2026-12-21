@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir \
 
 WORKDIR /app
 COPY app /app/app
+COPY CHANGELOG.md /app/CHANGELOG.md
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 

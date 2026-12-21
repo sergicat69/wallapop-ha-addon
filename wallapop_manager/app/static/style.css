@@ -84,7 +84,14 @@ code { background: var(--surface-2); padding: 2px 5px; border-radius: 5px; font-
 .sched-actions { display: flex; gap: 8px; margin-top: 8px; }
 .sched-actions .btn { padding: 6px 10px; font-size: 12px; }
 .brand-title { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 6px; }
-.ver-tag { font-size: 10px; background: var(--surface-2); color: var(--accent); padding: 2px 6px; border-radius: 6px; font-weight: 600; }
+.ver-tag { font-size: 11px; background: var(--surface-2); color: var(--accent); border: 1px solid rgba(19, 193, 172, 0.35); padding: 2px 7px; border-radius: 6px; font-weight: 700; cursor: pointer; }
+.dash-hero-btns { display: flex; gap: 6px; }
+.quote-pill { border-color: rgba(155, 123, 255, 0.5); color: #dfd4ff; background: rgba(155, 123, 255, 0.14); }
+.offer-actions { display: flex; gap: 6px; margin-top: 8px; justify-content: center; flex-wrap: wrap; }
+.offer-actions .btn { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+.changelog-body h2 { margin: 16px 0 8px; font-size: 16px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.changelog-body h2:first-child { margin-top: 0; }
+.changelog-body ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 1.45; }
 .status-pill { font-size: 12px; color: var(--muted); }
 .status-pill.ok { color: var(--accent); }
 .status-pill.warn { color: #f5a623; }
