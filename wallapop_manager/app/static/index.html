@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="./static/icon.svg" />
   <link rel="apple-touch-icon" href="./static/icon.svg" />
   <title>Wallapop Manager</title>
-  <link rel="stylesheet" href="./static/style.css?v=1.3.1" />
+  <link rel="stylesheet" href="./static/style.css?v=1.4.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/icon.svg" alt="" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop <span class="ver-tag">v1.3.1</span></div>
+          <div class="brand-title">Wallapop <span class="ver-tag">v1.4</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -170,6 +170,15 @@
           <h2>Estado de la sesión</h2>
           <div id="session-details" class="muted">Comprobando...</div>
           <button id="btn-logout-wp" class="btn btn-danger hidden">Cerrar sesión de Wallapop</button>
+        </div>
+
+        <div class="card form-stack">
+          <h3>🔔 Notificaciones en esta app</h3>
+          <div id="push-status" class="muted small">Comprobando soporte de notificaciones...</div>
+          <div class="row-2">
+            <button id="btn-enable-push" type="button" class="btn btn-primary">Activar avisos aquí</button>
+            <button id="btn-test-push" type="button" class="btn btn-secondary">Probar aviso</button>
+          </div>
         </div>
 
         <div class="card form-stack">
@@ -355,6 +364,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=1.3.1"></script>
+  <script src="./static/app.js?v=1.4.0"></script>
 </body>
 </html>

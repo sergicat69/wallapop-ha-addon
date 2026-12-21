@@ -40,6 +40,15 @@ STATIC_DIR = Path(__file__).parent / "static"
 DATA_DIR = Path(os.environ.get("DATA_DIR") or (Path.home() / ".config" / "wallapop-manager"))
 SETTINGS_PATH = DATA_DIR / "app_settings.json"
 AUTOREPLY_STATE_PATH = DATA_DIR / "auto_reply_state.json"
+WEBPUSH_PATH = DATA_DIR / "webpush.json"
+
+try:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from pywebpush import WebPushException, webpush
+    _WEBPUSH_LIB_OK = True
+except Exception:
+    _WEBPUSH_LIB_OK = False
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 ENV_GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 ENV_NOTIFY_SERVICE = os.environ.get("NOTIFY_SERVICE", "").strip()
@@ -122,6 +131,89 @@ def _save_autoreply_state(st: dict[str, Any]) -> None:
     st["processed_ids"] = list(dict.fromkeys(st.get("processed_ids") or []))[-500:]
     st["logs"] = (st.get("logs") or [])[:40]
     AUTOREPLY_STATE_PATH.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+# --- Native Web Push (VAPID) ---
+
+def _load_or_create_webpush() -> dict[str, Any]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if WEBPUSH_PATH.exists():
+        try:
+            data = json.loads(WEBPUSH_PATH.read_text(encoding="utf-8"))
+            if data.get("private_pem") and data.get("public_key"):
+                data.setdefault("subscriptions", [])
+                return data
+        except Exception:
+            pass
+    if not _WEBPUSH_LIB_OK:
+        return {"private_pem": "", "public_key": "", "subscriptions": []}
+    priv = ec.generate_private_key(ec.SECP256R1())
+    priv_pem = priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    pub_bytes = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.X962,
+        format=serialization.PublicFormat.UncompressedPoint,
+    )
+    pub_b64 = base64.urlsafe_b64encode(pub_bytes).rstrip(b"=").decode("ascii")
+    data = {"private_pem": priv_pem, "public_key": pub_b64, "subscriptions": []}
+    WEBPUSH_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        os.chmod(WEBPUSH_PATH, 0o600)
+    except Exception:
+        pass
+    return data
+
+
+def _save_webpush(data: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WEBPUSH_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _send_webpush_sync(title: str, body: str) -> tuple[int, str]:
+    if not _WEBPUSH_LIB_OK:
+        return 0, "pywebpush no disponible"
+    wp = _load_or_create_webpush()
+    subs = wp.get("subscriptions") or []
+    if not subs or not wp.get("private_pem"):
+        return 0, "No hay ningún móvil suscrito todavía."
+    payload = json.dumps({"title": title, "body": body, "url": "./"})
+    sent = 0
+    kept: list[dict[str, Any]] = []
+    last_err = ""
+    for sub in subs:
+        try:
+            webpush(
+                subscription_info=sub,
+                data=payload,
+                vapid_private_key=wp["private_pem"],
+                vapid_claims={"sub": "mailto:wallapop@crgstudio.es"},
+            )
+            sent += 1
+            kept.append(sub)
+        except WebPushException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", 0)
+            last_err = str(exc)
+            if status not in (404, 410):
+                kept.append(sub)
+        except Exception as exc:
+            last_err = str(exc)
+            kept.append(sub)
+    if len(kept) != len(subs):
+        wp["subscriptions"] = kept
+        _save_webpush(wp)
+    return sent, (f"Enviado a {sent} dispositivo(s)" if sent else (last_err or "Error enviando push"))
+
+
+def _notify_all_sync(title: str, message: str) -> None:
+    try:
+        _send_webpush_sync(title, message)
+    except Exception:
+        pass
+    if _notify_service() and SUPERVISOR_TOKEN:
+        _send_ha_notification_sync(title, message)
 
 
 # --- Auth ---
@@ -351,7 +443,9 @@ def _decide_auto_reply_sync(
 
 def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
     auto_on = _auto_reply_enabled()
-    notify_on = bool(_notify_service() and SUPERVISOR_TOKEN)
+    ha_notify_on = bool(_notify_service() and SUPERVISOR_TOKEN)
+    webpush_subs = len((_load_or_create_webpush().get("subscriptions") or [])) if _WEBPUSH_LIB_OK else 0
+    notify_on = ha_notify_on or webpush_subs > 0
     if not auto_on and not notify_on and not force_check:
         return {"ok": True, "checked": 0, "actions": []}
     info = session_info()
@@ -427,7 +521,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                     if r.ok:
                         sent_text = reply_text
                         if notify_on:
-                            _send_ha_notification_sync(
+                            _notify_all_sync(
                                 f"🤖 IA respondió a {buyer}",
                                 f"{item_title}: «{reply_text[:120]}»",
                             )
@@ -437,13 +531,13 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                         if r.ok:
                             sent_text = reply_text
                     if notify_on:
-                        _send_ha_notification_sync(
+                        _notify_all_sync(
                             f"⚠️ Pendiente de confirmar · {buyer}",
                             f"{item_title}: {summary[:140]}",
                         )
                 else:
                     if notify_on:
-                        _send_ha_notification_sync(
+                        _notify_all_sync(
                             f"💬 Wallapop (requiere tu respuesta) · {buyer}",
                             f"{item_title}: {incoming_text[:140]}",
                         )
@@ -460,7 +554,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                 st["logs"].insert(0, entry)
                 actions.append(entry)
             elif notify_on:
-                _send_ha_notification_sync(
+                _notify_all_sync(
                     f"💬 Wallapop · {buyer}",
                     f"{item_title}: {incoming_text[:140]}",
                 )
@@ -475,8 +569,9 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
 async def _background_watcher() -> None:
     while True:
         mins = _poll_minutes()
-        if mins > 0 or _auto_reply_enabled():
-            interval = mins if mins > 0 else 3
+        has_push = bool(_WEBPUSH_LIB_OK and (_load_or_create_webpush().get("subscriptions") or []))
+        if mins > 0 or _auto_reply_enabled() or has_push:
+            interval = mins if mins > 0 else 2
             await anyio.to_thread.run_sync(_poll_once_sync, False)
             await asyncio.sleep(max(60, interval * 60))
         else:
@@ -567,7 +662,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.3.1",
+            "version": "1.4.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -649,6 +744,59 @@ async def api_notify_test(request: Request) -> JSONResponse:
         "¡Prueba completada! Recibirás aquí los avisos de nuevos mensajes de Wallapop.",
     )
     return JSONResponse({"ok": ok, "message": msg}, status_code=(200 if ok else 400))
+
+
+async def api_push_vapid(request: Request) -> JSONResponse:
+    def _run():
+        if not _WEBPUSH_LIB_OK:
+            return {"ok": False, "available": False, "error": "Web Push no disponible"}
+        wp = _load_or_create_webpush()
+        return {
+            "ok": True,
+            "available": True,
+            "public_key": wp.get("public_key", ""),
+            "subscriptions_count": len(wp.get("subscriptions") or []),
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_push_subscribe(request: Request) -> JSONResponse:
+    sub = await request.json()
+    if not isinstance(sub, dict) or not sub.get("endpoint"):
+        return JSONResponse({"ok": False, "error": "Suscripción inválida"}, status_code=400)
+
+    def _run():
+        wp = _load_or_create_webpush()
+        subs = [s for s in (wp.get("subscriptions") or []) if s.get("endpoint") != sub["endpoint"]]
+        subs.append(sub)
+        wp["subscriptions"] = subs[-10:]
+        _save_webpush(wp)
+        return {"ok": True, "subscriptions_count": len(wp["subscriptions"])}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_push_unsubscribe(request: Request) -> JSONResponse:
+    body = await request.json()
+    ep = str(body.get("endpoint") or "")
+
+    def _run():
+        wp = _load_or_create_webpush()
+        wp["subscriptions"] = [s for s in (wp.get("subscriptions") or []) if s.get("endpoint") != ep]
+        _save_webpush(wp)
+        return {"ok": True, "subscriptions_count": len(wp["subscriptions"])}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_push_test(request: Request) -> JSONResponse:
+    sent, msg = await anyio.to_thread.run_sync(
+        _send_webpush_sync,
+        "Wallapop Manager",
+        "¡Notificaciones activas! Te avisaré aquí cuando te escriban por Wallapop 😊",
+    )
+    return JSONResponse({"ok": sent > 0, "sent": sent, "message": msg}, status_code=(200 if sent > 0 else 400))
 
 
 async def api_session_cookies(request: Request) -> JSONResponse:
@@ -1232,6 +1380,10 @@ routes = [
     Route("/api/settings", api_settings_save, methods=["POST"]),
     Route("/api/autoreply/run", api_autoreply_run_now, methods=["POST"]),
     Route("/api/notify/test", api_notify_test, methods=["POST"]),
+    Route("/api/push/vapid-public-key", api_push_vapid),
+    Route("/api/push/subscribe", api_push_subscribe, methods=["POST"]),
+    Route("/api/push/unsubscribe", api_push_unsubscribe, methods=["POST"]),
+    Route("/api/push/test", api_push_test, methods=["POST"]),
     Route("/api/session/cookies", api_session_cookies, methods=["POST"]),
     Route("/api/session/login", api_session_login, methods=["POST"]),
     Route("/api/session/logout", api_session_logout, methods=["POST"]),

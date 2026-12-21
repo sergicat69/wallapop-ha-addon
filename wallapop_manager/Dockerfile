@@ -12,7 +12,8 @@ RUN pip install --no-cache-dir \
     "wallapop-mcp>=0.3.0" \
     "starlette>=0.40.0" \
     "uvicorn[standard]>=0.30.0" \
-    "python-multipart>=0.0.9"
+    "python-multipart>=0.0.9" \
+    "pywebpush>=2.0.0"
 
 WORKDIR /app
 COPY app /app/app

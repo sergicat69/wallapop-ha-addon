@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 1.4.0
+- **🔔 Notificaciones push nativas directamente en tu app de Wallapop (Web Push / VAPID):** activa los avisos en tu móvil desde *Ajustes → Notificaciones en esta app* y al pulsarlos se abre directamente tu app.
+
 ## 1.3.1
 - Corregido el autocompletado de Chrome que rellenaba el buscador de chats con el usuario de Home Assistant.
 

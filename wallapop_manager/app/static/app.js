@@ -130,7 +130,84 @@ async function loadStatus() {
   return state.loggedIn;
 }
 
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function loadPushStatus() {
+  const box = $("#push-status");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    box.textContent = "Este navegador no soporta Web Push (ábrela desde https://wallapop.crgstudio.es instalada en el móvil).";
+    $("#btn-enable-push").disabled = true;
+    return;
+  }
+  const info = await api("push/vapid-public-key");
+  if (!info.ok || !info.available) {
+    box.textContent = "Web Push no disponible en el servidor.";
+    return;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (sub) {
+    box.textContent = `✅ Notificaciones activas en este móvil (${info.subscriptions_count || 1} dispositivo/s).`;
+    $("#btn-enable-push").textContent = "Desactivar aquí";
+  } else {
+    box.textContent = `Desactivadas en este móvil (${info.subscriptions_count || 0} dispositivo/s activos).`;
+    $("#btn-enable-push").textContent = "Activar avisos aquí";
+  }
+}
+
+$("#btn-enable-push").addEventListener("click", async () => {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    return showToast("Ábrela en Chrome por HTTPS para activar notificaciones");
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const existing = await reg.pushManager.getSubscription();
+  if (existing) {
+    await api("push/unsubscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: existing.endpoint }),
+    });
+    await existing.unsubscribe();
+    showToast("Notificaciones desactivadas en este móvil");
+    return loadPushStatus();
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") {
+    return showToast("Permiso de notificaciones denegado en el navegador", 4000);
+  }
+  const info = await api("push/vapid-public-key");
+  if (!info.ok || !info.public_key) return showToast("Error obteniendo clave VAPID");
+  const sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(info.public_key),
+  });
+  const res = await api("push/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sub.toJSON()),
+  });
+  if (res.ok) {
+    showToast("¡Notificaciones activadas en esta app! 🔔");
+    loadPushStatus();
+  } else {
+    showToast(res.error || "Error activando notificaciones");
+  }
+});
+
+$("#btn-test-push").addEventListener("click", async () => {
+  const data = await api("push/test", { method: "POST" });
+  showToast(data.ok ? "Notificación de prueba enviada 🔔" : (data.message || "Activa primero los avisos en este móvil"), 3500);
+});
+
 async function loadSettings() {
+  loadPushStatus().catch(() => {});
   const data = await api("settings");
   if (!data.ok) return;
   $("#set-gemini-key").value = data.ai_enabled ? "********" : "";
