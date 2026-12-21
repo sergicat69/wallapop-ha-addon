@@ -1,6 +1,7 @@
 const state = {
   conversations: [],
   items: [],
+  categories: [],
   stats: null,
   activeConv: null,
   activeMessages: [],
@@ -92,6 +93,7 @@ function switchTab(name) {
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
+  if (name === "publish" && state.loggedIn && !state.categories.length) loadCategories();
   if (name === "settings") loadSettings();
 }
 
@@ -590,7 +592,55 @@ $("#btn-act-delete").addEventListener("click", () =>
   runItemAction("delete", "¿Borrar definitivamente este anuncio?")
 );
 
-// --- Publish + AI Vision ---
+// --- Categories & Publish + AI Vision ---
+async function loadCategories() {
+  const data = await api("categories");
+  if (data.ok && Array.isArray(data.categories)) {
+    state.categories = data.categories;
+  }
+}
+
+function selectCategory(id, path) {
+  $("#pub-category").value = id;
+  $("#pub-cat-selected").textContent = `${path} (${id})`;
+  $("#pub-cat-results").classList.add("hidden");
+  $$("#pub-cat-ai-chips .cat-chip").forEach((c) =>
+    c.classList.toggle("active", c.dataset.id === String(id))
+  );
+}
+
+$("#pub-cat-search").addEventListener("input", async () => {
+  if (!state.categories.length) await loadCategories();
+  const q = ($("#pub-cat-search").value || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  const box = $("#pub-cat-results");
+  if (!q) {
+    box.classList.add("hidden");
+    return;
+  }
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const matches = state.categories
+    .filter((c) => {
+      const norm = c.path.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      return tokens.every((t) => norm.includes(t));
+    })
+    .slice(0, 25);
+
+  if (!matches.length) {
+    box.innerHTML = `<div class="cat-option muted">Sin coincidencias</div>`;
+  } else {
+    box.innerHTML = matches
+      .map((c) => `<button type="button" class="cat-option" data-id="${escapeHtml(c.id)}" data-path="${escapeHtml(c.path)}">${escapeHtml(c.path)}</button>`)
+      .join("");
+    $$("#pub-cat-results .cat-option[data-id]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        selectCategory(btn.dataset.id, btn.dataset.path);
+        $("#pub-cat-search").value = "";
+      })
+    );
+  }
+  box.classList.remove("hidden");
+});
+
 $("#pub-photos").addEventListener("change", () => {
   const box = $("#pub-previews");
   box.innerHTML = "";
@@ -606,7 +656,7 @@ $("#btn-ai-photo").addEventListener("click", async () => {
   if (!files || !files.length) return showToast("Sube primero al menos una foto");
   const btn = $("#btn-ai-photo");
   btn.disabled = true;
-  btn.textContent = "✨ Analizando foto con IA...";
+  btn.textContent = "✨ Analizando foto y categorías...";
   try {
     const compressed = await compressImageForAI(files[0]);
     const fd = new FormData();
@@ -619,10 +669,23 @@ $("#btn-ai-photo").addEventListener("click", async () => {
       if (r.description) $("#pub-description").value = r.description;
       if (r.price != null) $("#pub-price").value = r.price;
       if (r.condition) $("#pub-condition").value = r.condition;
-      if (r.category_leaf_id && $(`#pub-category option[value="${r.category_leaf_id}"]`)) {
-        $("#pub-category").value = r.category_leaf_id;
+      if (r.category_leaf_id && r.category_path) {
+        selectCategory(r.category_leaf_id, r.category_path);
       }
-      showToast("¡Anuncio rellenado con IA! Revisa el precio y publica ✨", 3800);
+      const chipsBox = $("#pub-cat-ai-chips");
+      if (Array.isArray(r.category_suggestions) && r.category_suggestions.length) {
+        chipsBox.innerHTML = r.category_suggestions
+          .map(
+            (s, i) =>
+              `<button type="button" class="cat-chip ${i === 0 ? "active" : ""}" data-id="${escapeHtml(s.id)}" data-path="${escapeHtml(s.path)}">✨ ${escapeHtml(s.path)}</button>`
+          )
+          .join("");
+        $$("#pub-cat-ai-chips .cat-chip").forEach((c) =>
+          c.addEventListener("click", () => selectCategory(c.dataset.id, c.dataset.path))
+        );
+        chipsBox.classList.remove("hidden");
+      }
+      showToast("¡Anuncio y categoría rellenados con IA! ✨", 3800);
     } else {
       showToast(data.error || "Configura tu clave Gemini en Ajustes", 4500);
     }
@@ -653,6 +716,8 @@ $("#publish-form").addEventListener("submit", async (e) => {
       showToast("¡Artículo publicado en Wallapop! 🎉");
       $("#publish-form").reset();
       $("#pub-previews").innerHTML = "";
+      $("#pub-cat-ai-chips").classList.add("hidden");
+      selectCategory("10088", "Otros / General");
       state.items = [];
       switchTab("items");
     } else {

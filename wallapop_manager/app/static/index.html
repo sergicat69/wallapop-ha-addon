@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/icon.svg" alt="" class="brand-icon" />
         <div>
-          <div class="brand-title">Wallapop <span class="ver-tag">v1.1</span></div>
+          <div class="brand-title">Wallapop <span class="ver-tag">v1.2</span></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -124,20 +124,14 @@
             </label>
           </div>
 
-          <label class="field">
-            <span>Categoría</span>
-            <select id="pub-category">
-              <option value="10088">Otros / General</option>
-              <option value="12465">Hogar y jardín</option>
-              <option value="12467">Electrodomésticos / Hogar</option>
-              <option value="12461">Niños y bebés</option>
-              <option value="24200">Informática y electrónica</option>
-              <option value="12545">Tecnología y móviles</option>
-              <option value="12463">Deporte y ocio</option>
-              <option value="12464">Consolas y videojuegos</option>
-              <option value="12466">Moda y accesorios</option>
-            </select>
-          </label>
+          <div class="field">
+            <span>Categoría oficial de Wallapop</span>
+            <input id="pub-cat-search" type="search" placeholder="Buscar entre las 859 categorías (ej. baño, organizadores)..." />
+            <input type="hidden" id="pub-category" value="10088" />
+            <div id="pub-cat-selected" class="cat-selected">Otros / General (10088)</div>
+            <div id="pub-cat-ai-chips" class="cat-chips hidden"></div>
+            <div id="pub-cat-results" class="cat-results hidden"></div>
+          </div>
 
           <label class="field">
             <span>Descripción</span>

@@ -415,7 +415,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "1.1.2",
+            "version": "1.2.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -742,6 +742,38 @@ async def api_ai_suggest(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+_LEAF_CATEGORIES_CACHE: list[dict[str, str]] = []
+
+
+def _get_leaf_categories_sync() -> list[dict[str, str]]:
+    global _LEAF_CATEGORIES_CACHE
+    if _LEAF_CATEGORIES_CACHE:
+        return _LEAF_CATEGORIES_CACHE
+    client = _get_client()
+    cats = client.categories()
+    leaves: list[dict[str, str]] = []
+
+    def walk(node: dict[str, Any], path: list[str]) -> None:
+        name = str(node.get("name") or "").strip()
+        p = path + ([name] if name else [])
+        subs = node.get("subcategories") or []
+        if not subs:
+            cid = str(node.get("id") or "").strip()
+            if cid and p:
+                leaves.append({"id": cid, "path": " › ".join(p)})
+        else:
+            for s in subs:
+                if isinstance(s, dict):
+                    walk(s, p)
+
+    for cat in cats:
+        if isinstance(cat, dict):
+            walk(cat, [])
+    if leaves:
+        _LEAF_CATEGORIES_CACHE = leaves
+    return leaves
+
+
 async def api_ai_describe_photo(request: Request) -> JSONResponse:
     form = await request.form()
     upload = form.get("photo")
@@ -754,23 +786,51 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
     mime = getattr(upload, "content_type", None) or "image/jpeg"
     b64 = base64.b64encode(raw).decode("ascii")
 
+    try:
+        leaves = await anyio.to_thread.run_sync(_get_leaf_categories_sync)
+    except Exception:
+        leaves = []
+
+    leaf_map = {c["id"]: c["path"] for c in leaves}
+    taxonomy_text = "\n".join(f"{c['id']}: {c['path']}" for c in leaves)
+
     prompt = (
         "Analiza esta foto de un artículo que quiero vender en Wallapop España. "
+        "Elige la subcategoría hoja MÁS EXACTA de la lista oficial de categorías de Wallapop que aparece abajo "
+        "(usa EXCLUSIVAMENTE IDs numéricos de esa lista).\n"
         "Devuelve EXCLUSIVAMENTE un objeto JSON con estas claves exactas:\n"
         "- title: título atractivo y claro en español (MÁXIMO 48 caracteres)\n"
         "- description: descripción vendedora, honesta y estructurada en español (3-5 líneas)\n"
         "- price: número entero sugerido en euros (precio realista de segunda mano en España)\n"
         "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
-        "- category_leaf_id: uno de ['10088', '12465', '12467', '12461', '24200', '12545', '12463', '12464', '12466']\n"
+        "- category_leaf_id: string con el ID numérico exacto de la categoría hoja más precisa\n"
+        "- category_alternatives: array de hasta 3 IDs numéricos exactos (strings) de las mejores categorías hoja ordenadas de mejor a peor\n"
     )
     if hint:
-        prompt += f"Nota del vendedor: {hint}\n"
+        prompt += f"\nNota del vendedor: {hint}\n"
+    if taxonomy_text:
+        prompt += f"\nLista oficial de categorías hoja de Wallapop (ID: Ruta):\n{taxonomy_text}\n"
 
     parts = [
         {"text": prompt},
         {"inlineData": {"mimeType": mime, "data": b64}},
     ]
     payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, parts, True)
+    if payload.get("ok") and isinstance(payload.get("result"), dict):
+        res = payload["result"]
+        cid = str(res.get("category_leaf_id") or "").strip()
+        alts_raw = res.get("category_alternatives") or []
+        alts: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for raw_id in [cid, *alts_raw]:
+            sid = str(raw_id or "").strip()
+            if sid in leaf_map and sid not in seen:
+                seen.add(sid)
+                alts.append({"id": sid, "path": leaf_map[sid]})
+        if alts:
+            res["category_leaf_id"] = alts[0]["id"]
+            res["category_path"] = alts[0]["path"]
+            res["category_suggestions"] = alts[:3]
     return JSONResponse(payload, status_code=status)
 
 
@@ -911,9 +971,8 @@ async def api_item_action(request: Request) -> JSONResponse:
 async def api_categories(request: Request) -> JSONResponse:
     def _run():
         try:
-            client = _get_client()
-            cats = client.categories()
-            return {"ok": True, "categories": cats}, 200
+            leaves = _get_leaf_categories_sync()
+            return {"ok": True, "categories": leaves}, 200
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
 

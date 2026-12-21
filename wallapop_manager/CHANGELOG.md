@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 1.2.0
+- **Árbol oficial completo de las 859 subcategorías hoja de Wallapop** con buscador instantáneo en *Publicar*.
+- **IA con precisión de subcategoría real:** al analizar una foto, Gemini selecciona el ID de categoría hoja exacto de Wallapop y ofrece 3 sugerencias alternativas con un toque.
+
 ## 1.1.2
 - Reintento y salto automático a otro modelo de Gemini cuando hay picos de demanda (`HTTP 503` / `429`).
 
