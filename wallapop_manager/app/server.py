@@ -423,6 +423,7 @@ def _edit_item_safe_sync(
     description: str | None = None,
     price: float | None = None,
     condition: str | None = None,
+    picture_ids: list[str] | None = None,
 ) -> Any:
     """Edit a Wallapop listing safely without sending unsupported empty brand/model/color attributes."""
     current = client._authed("GET", f"/items/{item_id}")
@@ -496,7 +497,10 @@ def _edit_item_safe_sync(
             attributes[opt_k] = val
 
     images = raw.get("images") or []
-    pictures = [{"id": img["id"], "order": i} for i, img in enumerate(images) if isinstance(img, dict) and img.get("id")]
+    if picture_ids is not None and len(picture_ids) > 0:
+        pictures = [{"id": str(pid), "order": i} for i, pid in enumerate(picture_ids) if str(pid).strip()]
+    else:
+        pictures = [{"id": img["id"], "order": i} for i, img in enumerate(images) if isinstance(img, dict) and img.get("id")]
 
     delivery: dict[str, Any] = {"allowed_by_user": allowed_by_user}
     if allowed_by_user:
@@ -1541,7 +1545,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.5.0",
+            "version": "2.5.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2946,6 +2950,163 @@ async def api_republish_item(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+def _extract_item_photos_list(raw: dict[str, Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for img in raw.get("images") or []:
+        if not isinstance(img, dict) or not img.get("id"):
+            continue
+        urls = img.get("urls") if isinstance(img.get("urls"), dict) else img
+        thumb = str(urls.get("medium") or urls.get("small") or urls.get("big") or urls.get("original") or "")
+        big = str(urls.get("original") or urls.get("xlarge") or urls.get("big") or urls.get("large") or thumb)
+        out.append({"id": str(img["id"]), "url": thumb, "big_url": big})
+    return out
+
+
+async def api_item_photos(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+
+    def _run():
+        try:
+            client = _get_client()
+            resp = client._authed("GET", f"/items/{item_id}")
+            if not resp.ok or not isinstance(resp.data, dict):
+                return _json_from_resp(resp), 400
+            return {"ok": True, "photos": _extract_item_photos_list(resp.data)}, 200
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_item_photos_order(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+    body = await request.json()
+    picture_ids = [str(x).strip() for x in (body.get("picture_ids") or []) if str(x).strip()]
+    if not picture_ids:
+        return JSONResponse({"ok": False, "error": "El anuncio debe tener al menos 1 foto."}, status_code=400)
+
+    def _run():
+        try:
+            client = _get_client()
+            resp = _edit_item_safe_sync(client, item_id, picture_ids=picture_ids)
+            if not resp.ok:
+                return _json_from_resp(resp), 400
+            _invalidate_items_cache(item_id)
+            cur = client._authed("GET", f"/items/{item_id}")
+            photos = _extract_item_photos_list(cur.data) if cur.ok and isinstance(cur.data, dict) else []
+            return {"ok": True, "photos": photos}, 200
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+def _upload_bytes_to_item_sync(client: Wallapop, item_id: str, raw_bytes: bytes, set_as_cover: bool = True) -> tuple[dict[str, Any], int]:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="wp_pic_"))
+    try:
+        cur = client._authed("GET", f"/items/{item_id}")
+        if not cur.ok or not isinstance(cur.data, dict):
+            return _json_from_resp(cur), 400
+        existing_photos = _extract_item_photos_list(cur.data)
+        existing_ids = [p["id"] for p in existing_photos]
+
+        dest = tmp_dir / "photo.jpg"
+        dest.write_bytes(raw_bytes)
+        order = len(existing_ids) + 1
+        add_resp = client._add_picture(item_id, str(dest), order=order)
+        if not add_resp.ok:
+            return _json_from_resp(add_resp), 400
+
+        new_id = ""
+        if isinstance(add_resp.data, dict):
+            new_id = str(add_resp.data.get("id") or add_resp.data.get("picture_id") or "")
+        elif isinstance(add_resp.data, str):
+            new_id = add_resp.data.strip().strip('"')
+
+        cur2 = client._authed("GET", f"/items/{item_id}")
+        photos_after = _extract_item_photos_list(cur2.data) if cur2.ok and isinstance(cur2.data, dict) else []
+        if not new_id:
+            for p in photos_after:
+                if p["id"] not in existing_ids:
+                    new_id = p["id"]
+                    break
+
+        if set_as_cover and new_id:
+            new_order = [new_id] + [pid for pid in existing_ids if pid != new_id]
+            _edit_item_safe_sync(client, item_id, picture_ids=new_order)
+            cur3 = client._authed("GET", f"/items/{item_id}")
+            if cur3.ok and isinstance(cur3.data, dict):
+                photos_after = _extract_item_photos_list(cur3.data)
+
+        _invalidate_items_cache(item_id)
+        return {"ok": True, "new_photo_id": new_id, "photos": photos_after}, 200
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+async def api_item_photo_upload(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+    form = await request.form()
+    upload = form.get("photo")
+    set_cover = str(form.get("set_as_cover", "false")).lower() in ("1", "true", "yes")
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Adjunta una foto."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+
+    def _run():
+        try:
+            client = _get_client()
+            return _upload_bytes_to_item_sync(client, item_id, raw, set_as_cover=set_cover)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_item_photo_nano_banana(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+    body = await request.json()
+    image_url = str(body.get("image_url") or "").strip()
+    style = str(body.get("style") or "studio").strip().lower()
+    set_cover = bool(body.get("set_as_cover", True))
+
+    def _run():
+        try:
+            client = _get_client()
+            src_url = image_url
+            if not src_url:
+                cur = client._authed("GET", f"/items/{item_id}")
+                if cur.ok and isinstance(cur.data, dict):
+                    plist = _extract_item_photos_list(cur.data)
+                    if plist:
+                        src_url = plist[0]["big_url"]
+            if not src_url:
+                return {"ok": False, "error": "No se encontró foto en el anuncio."}, 400
+
+            req = urllib.request.Request(src_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                src_bytes = resp.read()
+            if not src_bytes:
+                return {"ok": False, "error": "No se pudo descargar la foto del anuncio."}, 400
+
+            gen_res, gen_st = _call_gemini_image_sync(src_bytes, "image/jpeg", style)
+            if not gen_res.get("ok") or not gen_res.get("image_b64"):
+                return gen_res, gen_st
+
+            out_bytes = base64.b64decode(gen_res["image_b64"])
+            return _upload_bytes_to_item_sync(client, item_id, out_bytes, set_as_cover=set_cover)
+        except Exception as exc:
+            return {"ok": False, "error": f"Error Nano Banana: {exc}"}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_sales(request: Request) -> JSONResponse:
     def _run():
         try:
@@ -3224,6 +3385,10 @@ routes = [
     Route("/api/items", api_items),
     Route("/api/items/publish", api_publish_item, methods=["POST"]),
     Route("/api/items/{item_id}", api_edit_item, methods=["PUT"]),
+    Route("/api/items/{item_id}/photos", api_item_photos),
+    Route("/api/items/{item_id}/photos", api_item_photos_order, methods=["PUT"]),
+    Route("/api/items/{item_id}/photos/upload", api_item_photo_upload, methods=["POST"]),
+    Route("/api/items/{item_id}/photos/nano-banana", api_item_photo_nano_banana, methods=["POST"]),
     Route("/api/items/{item_id}/action", api_item_action, methods=["POST"]),
     Route("/api/items/{item_id}/republish", api_republish_item, methods=["POST"]),
     Route("/api/items/{item_id}/drop-price", api_drop_price, methods=["POST"]),

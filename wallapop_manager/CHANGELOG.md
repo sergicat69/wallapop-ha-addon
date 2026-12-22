@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.5.1
+- **📸 Fotos y 🍌 Nano Banana también en anuncios ya creados:** al abrir cualquier anuncio en *Editar anuncio* ahora ves todas sus fotos actuales, puedes **añadir fotos nuevas**, **cambiar la portada** con un toque, **quitar fotos** y generar fotos pro con **Nano Banana** (**Estudio**, **Ambiente**, **Mejorar luz**) que se suben directamente a tu anuncio en Wallapop como portada.
+
 ## 2.5.0
 - **🍌 Estudio de Fotos Nano Banana en Publicar:** crea fotos profesionales a partir de tu foto real en 1 toque (**🍌 Estudio limpio**, **🏠 Ambiente lifestyle** o **✨ Mejorar luz**), elige portada tocando cualquier miniatura y borra las que no quieras con **`✕`** antes de publicar.
 - **#️⃣ Hashtags SEO automáticos en Wallapop:** los prompts de IA al *Publicar*, *Mejorar* y *Resubir + IA* añaden ahora de **5 a 8 `#hashtags` relevantes en español** al final de la descripción (siempre dentro del límite de 580/640 caracteres) para atraer más visitas en el buscador.

@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.5.0";
+const CLIENT_VERSION = "2.5.1";
 
 const state = {
   orders3d: [],
@@ -8,6 +8,7 @@ const state = {
   monthFilter: "all",
   scannedExpenses: [],
   publishPhotos: [],
+  editPhotos: [],
   republishDays: 20,
   conversations: [],
   items: [],
@@ -1146,8 +1147,145 @@ function openEditItem(itemId) {
     mBox.classList.add("hidden");
     mBox.innerHTML = "";
   }
+  state.editPhotos = it.image_url ? [{ id: "", url: it.image_url, big_url: it.image_url }] : [];
+  renderEditPhotos();
   openModal("edit-modal");
+  loadEditPhotos(it.id);
 }
+
+async function loadEditPhotos(itemId) {
+  const data = await api(`items/${encodeURIComponent(itemId)}/photos`);
+  if (data.ok && Array.isArray(data.photos)) {
+    state.editPhotos = data.photos;
+    renderEditPhotos();
+  }
+}
+
+function renderEditPhotos() {
+  const box = $("#edit-photos-grid");
+  if (!box) return;
+  if (!state.editPhotos.length) {
+    box.innerHTML = `<div class="muted small">Cargando fotos...</div>`;
+    return;
+  }
+  box.innerHTML = state.editPhotos
+    .map(
+      (p, idx) => `
+      <div class="photo-thumb-wrap ${idx === 0 ? "cover" : ""}" data-ep-idx="${idx}" title="${idx === 0 ? "Portada actual" : "Toca para poner de portada"}">
+        <img src="${escapeHtml(p.url)}" alt="" />
+        ${state.editPhotos.length > 1 && p.id ? `<button type="button" class="photo-del-btn" data-ep-del="${idx}" title="Quitar foto">✕</button>` : ""}
+        ${idx === 0 ? `<span class="photo-badge">⭐ Portada</span>` : ""}
+      </div>`
+    )
+    .join("");
+  $$("[data-ep-del]").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!state.activeItem || state.editPhotos.length <= 1) return;
+      if (!confirm("¿Quitar esta foto del anuncio en Wallapop?")) return;
+      const idx = Number(btn.dataset.epDel);
+      const nextIds = state.editPhotos.filter((_, i) => i !== idx).map((x) => x.id).filter(Boolean);
+      const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ picture_ids: nextIds }),
+      });
+      if (res.ok) {
+        state.editPhotos = res.photos || state.editPhotos.filter((_, i) => i !== idx);
+        renderEditPhotos();
+        showToast("Foto eliminada ✓");
+        loadItems({ silent: true, force: true });
+      } else {
+        showToast(res.error || "No se pudo quitar la foto", 4000);
+      }
+    })
+  );
+  $$("[data-ep-idx]").forEach((el) =>
+    el.addEventListener("click", async () => {
+      const idx = Number(el.dataset.epIdx);
+      if (!state.activeItem || idx === 0 || !state.editPhotos[idx]?.id) return;
+      const copy = [...state.editPhotos];
+      const [picked] = copy.splice(idx, 1);
+      copy.unshift(picked);
+      const nextIds = copy.map((x) => x.id).filter(Boolean);
+      showToast("Cambiando portada...");
+      const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ picture_ids: nextIds }),
+      });
+      if (res.ok) {
+        state.editPhotos = res.photos || copy;
+        renderEditPhotos();
+        showToast("Portada actualizada ⭐");
+        loadItems({ silent: true, force: true });
+      } else {
+        showToast(res.error || "No se pudo cambiar la portada", 4000);
+      }
+    })
+  );
+}
+
+$("#btn-edit-add-photo").addEventListener("click", () => $("#edit-photo-file").click());
+
+$("#edit-photo-file").addEventListener("change", async () => {
+  const file = $("#edit-photo-file").files?.[0];
+  if (!file || !state.activeItem) return;
+  const btn = $("#btn-edit-add-photo");
+  btn.disabled = true;
+  btn.textContent = "Subiendo...";
+  try {
+    const compressed = await compressImageForAI(file, 1400);
+    const fd = new FormData();
+    fd.append("photo", compressed, "photo.jpg");
+    fd.append("set_as_cover", "false");
+    const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos/upload`, {
+      method: "POST",
+      body: fd,
+    });
+    if (res.ok && Array.isArray(res.photos)) {
+      state.editPhotos = res.photos;
+      renderEditPhotos();
+      showToast("Foto añadida al anuncio ✓");
+      loadItems({ silent: true, force: true });
+    } else {
+      showToast(res.error || "No se pudo subir la foto", 4500);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "+ Añadir foto";
+    $("#edit-photo-file").value = "";
+  }
+});
+
+$$("[data-edit-nb]").forEach((btn) =>
+  btn.addEventListener("click", async () => {
+    if (!state.activeItem) return;
+    const style = btn.dataset.editNb;
+    const orig = btn.textContent;
+    $$("[data-edit-nb]").forEach((b) => (b.disabled = true));
+    btn.textContent = "🍌 Creando...";
+    try {
+      const coverUrl = state.editPhotos[0]?.big_url || state.activeItem.image_url || "";
+      const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos/nano-banana`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_url: coverUrl, style, set_as_cover: true }),
+      });
+      if (res.ok && Array.isArray(res.photos)) {
+        state.editPhotos = res.photos;
+        renderEditPhotos();
+        showToast("¡Foto Nano Banana subida y puesta de portada! 🍌⭐", 4500);
+        loadItems({ silent: true, force: true });
+      } else {
+        showToast(res.error || "No se pudo crear la foto con Nano Banana", 5000);
+      }
+    } finally {
+      $$("[data-edit-nb]").forEach((b) => (b.disabled = false));
+      btn.textContent = orig;
+    }
+  })
+);
 
 $("#edit-back").addEventListener("click", () => closeModal("edit-modal"));
 
