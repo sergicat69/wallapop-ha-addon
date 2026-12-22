@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.4.3
+- **⚡ Carga instantánea de Anuncios (< 0,5 s):** las visitas, favoritos y fechas se precargan en segundo plano en la Raspberry y se guardan en caché en disco (`/data/item_metrics_cache.json`) para que abrir *Anuncios* no espere nunca a 56 peticiones seguidas.
+
 ## 2.4.2
 - **✅ Fix definitivo `Error de Wallapop (HTTP 400)` al editar anuncios o bajar precio:** ahora al guardar un anuncio solo se envían los atributos opcionales (`brand`, `model`, `color`) cuando el anuncio realmente los tiene, evitando el rechazo `INVALID_ATTRIBUTE` de Wallapop en categorías como *Moda y accesorios* o *Hogar*.
 

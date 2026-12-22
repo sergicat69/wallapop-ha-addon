@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -48,6 +49,7 @@ SCHEDULED_DIR = DATA_DIR / "scheduled"
 SCHEDULED_INDEX_PATH = SCHEDULED_DIR / "jobs.json"
 ORDERS_3D_PATH = DATA_DIR / "orders_3d.json"
 READ_CHATS_PATH = DATA_DIR / "read_chats.json"
+ITEM_METRICS_CACHE_PATH = DATA_DIR / "item_metrics_cache.json"
 
 DEFAULT_3D_RATES = {
     "filament_eur_kg": 11.0,
@@ -523,7 +525,40 @@ def _edit_item_safe_sync(
 
 
 _ITEM_METRICS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_ITEM_METRICS_TTL = 600.0  # 10 min cache
+_ITEM_METRICS_TTL = 900.0  # 15 min cache
+_ITEMS_LIST_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
+_ITEMS_LIST_TTL = 60.0  # 60s in-memory list cache
+_METRICS_REFRESHING = False
+_METRICS_LOCK = threading.Lock()
+
+
+def _load_metrics_cache_from_disk() -> None:
+    if not ITEM_METRICS_CACHE_PATH.exists():
+        return
+    try:
+        raw = json.loads(ITEM_METRICS_CACHE_PATH.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, dict) and "ts" in v and "data" in v:
+                    _ITEM_METRICS_CACHE[str(k)] = (float(v["ts"]), dict(v["data"]))
+    except Exception:
+        pass
+
+
+def _save_metrics_cache_to_disk() -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        out = {k: {"ts": ts, "data": d} for k, (ts, d) in list(_ITEM_METRICS_CACHE.items())[-300:]}
+        ITEM_METRICS_CACHE_PATH.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _invalidate_items_cache(item_id: str | None = None) -> None:
+    global _ITEMS_LIST_CACHE
+    _ITEMS_LIST_CACHE = (0.0, [])
+    if item_id:
+        _ITEM_METRICS_CACHE.pop(item_id, None)
 
 
 def _fetch_item_metrics_sync(client: Wallapop, item_id: str) -> dict[str, Any]:
@@ -549,6 +584,56 @@ def _fetch_item_metrics_sync(client: Wallapop, item_id: str) -> dict[str, Any]:
     except Exception:
         pass
     return out
+
+
+def _kick_metrics_refresh(item_ids: list[str]) -> None:
+    global _METRICS_REFRESHING
+    if not item_ids:
+        return
+    with _METRICS_LOCK:
+        if _METRICS_REFRESHING:
+            return
+        _METRICS_REFRESHING = True
+
+    def _worker() -> None:
+        global _METRICS_REFRESHING
+        try:
+            client = _get_client()
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(lambda iid: _fetch_item_metrics_sync(client, iid), item_ids[:80]))
+            _save_metrics_cache_to_disk()
+        except Exception:
+            pass
+        finally:
+            with _METRICS_LOCK:
+                _METRICS_REFRESHING = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _prewarm_items_metrics_sync() -> None:
+    try:
+        info = session_info()
+        if not info.get("logged_in"):
+            return
+        client = _get_client()
+        user_hash = _extract_user_hash(client)
+        if not user_hash:
+            return
+        raw_items = client.seller_items(user_hash, pages=3, max_items=100)
+        ids = [
+            str(getattr(it, "id", None) or getattr(it, "item_id", ""))
+            for it in raw_items
+            if not getattr(it, "sold", False)
+        ]
+        ids = [i for i in ids if i]
+        if ids:
+            _kick_metrics_refresh(ids)
+    except Exception:
+        pass
+
+
+_load_metrics_cache_from_disk()
 
 
 def _extract_user_hash(client: Wallapop) -> str | None:
@@ -1127,7 +1212,7 @@ def _republish_item_sync(
                 "error": f"No se pudo crear el anuncio nuevo (el antiguo NO se ha borrado): {pub_resp.error_reason or pub_resp.status}",
             }, 400
 
-        _ITEM_METRICS_CACHE.pop(item_id, None)
+        _invalidate_items_cache(item_id)
         del_resp = client.delete_item(item_id)
         return {
             "ok": True,
@@ -1242,10 +1327,14 @@ def _check_weekly_summary_sync() -> None:
 
 async def _background_watcher() -> None:
     last_chat_poll = 0.0
+    last_metrics_warm = 0.0
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_weekly_summary_sync)
         await anyio.to_thread.run_sync(_run_auto_republish_once_sync, False)
+        if time.time() - last_metrics_warm >= 900:
+            await anyio.to_thread.run_sync(_prewarm_items_metrics_sync)
+            last_metrics_warm = time.time()
         mins = _poll_minutes()
         has_push = bool(_WEBPUSH_LIB_OK and (_load_or_create_webpush().get("subscriptions") or []))
         if mins > 0 or _auto_reply_enabled() or has_push or bool(_alexa_service()):
@@ -1362,7 +1451,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.4.2",
+            "version": "2.4.3",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2527,58 +2616,76 @@ async def api_ai_improve_item(request: Request) -> JSONResponse:
 # --- My Items (Listings) ---
 
 async def api_items(request: Request) -> JSONResponse:
+    force = str(request.query_params.get("force") or "").lower() in ("1", "true", "yes")
+
     def _run():
+        global _ITEMS_LIST_CACHE
         try:
-            client = _get_client()
-            user_hash = _extract_user_hash(client)
-            items_out = []
-            if user_hash:
-                raw_items = client.seller_items(user_hash, pages=3, max_items=100)
-                for it in raw_items:
-                    imgs = getattr(it, "images", None) or []
-                    img_url = ""
-                    if imgs:
-                        first = imgs[0]
-                        img_url = first if isinstance(first, str) else (
-                            first.get("urls", {}).get("medium")
-                            or first.get("medium")
-                            or first.get("original")
-                            or ""
+            now = time.time()
+            cached_ts, cached_list = _ITEMS_LIST_CACHE
+            if not force and cached_list and (now - cached_ts) < _ITEMS_LIST_TTL:
+                items_out = [dict(x) for x in cached_list]
+            else:
+                client = _get_client()
+                user_hash = _extract_user_hash(client)
+                items_out = []
+                if user_hash:
+                    raw_items = client.seller_items(user_hash, pages=3, max_items=100)
+                    for it in raw_items:
+                        imgs = getattr(it, "images", None) or []
+                        img_url = ""
+                        if imgs:
+                            first = imgs[0]
+                            img_url = first if isinstance(first, str) else (
+                                first.get("urls", {}).get("medium")
+                                or first.get("medium")
+                                or first.get("original")
+                                or ""
+                            )
+                        created_ms, age_days = _parse_created_at_ms(getattr(it, "created_at", ""))
+                        items_out.append(
+                            {
+                                "id": getattr(it, "id", None) or getattr(it, "item_id", ""),
+                                "title": getattr(it, "title", ""),
+                                "description": getattr(it, "description", ""),
+                                "price": float(getattr(it, "price", 0) or 0),
+                                "currency": getattr(it, "currency", "EUR"),
+                                "reserved": bool(getattr(it, "reserved", False)),
+                                "sold": bool(getattr(it, "sold", False)),
+                                "image_url": img_url,
+                                "url": getattr(it, "url", ""),
+                                "category_id": getattr(it, "category", None) or getattr(it, "category_id", None),
+                                "condition": getattr(it, "condition", ""),
+                                "created_at": str(getattr(it, "created_at", "") or ""),
+                                "created_at_ms": created_ms,
+                                "age_days": age_days,
+                                "views": int(getattr(it, "views", 0) or 0),
+                                "favorites": int(getattr(it, "favorites", 0) or 0),
+                            }
                         )
-                    created_ms, age_days = _parse_created_at_ms(getattr(it, "created_at", ""))
-                    items_out.append(
-                        {
-                            "id": getattr(it, "id", None) or getattr(it, "item_id", ""),
-                            "title": getattr(it, "title", ""),
-                            "description": getattr(it, "description", ""),
-                            "price": float(getattr(it, "price", 0) or 0),
-                            "currency": getattr(it, "currency", "EUR"),
-                            "reserved": bool(getattr(it, "reserved", False)),
-                            "sold": bool(getattr(it, "sold", False)),
-                            "image_url": img_url,
-                            "url": getattr(it, "url", ""),
-                            "category_id": getattr(it, "category", None) or getattr(it, "category_id", None),
-                            "condition": getattr(it, "condition", ""),
-                            "created_at": str(getattr(it, "created_at", "") or ""),
-                            "created_at_ms": created_ms,
-                            "age_days": age_days,
-                            "views": int(getattr(it, "views", 0) or 0),
-                            "favorites": int(getattr(it, "favorites", 0) or 0),
-                        }
-                    )
-            # Enrich active/reserved items with real views, favorites and modified_date in parallel
-            to_enrich = [i for i in items_out if not i["sold"] and i["id"]]
-            if to_enrich:
-                def _enrich_one(item_dict: dict[str, Any]) -> None:
-                    m = _fetch_item_metrics_sync(client, str(item_dict["id"]))
+                _ITEMS_LIST_CACHE = (now, [dict(x) for x in items_out])
+
+            # Apply cached metrics instantaneously; refresh stale/missing ones in background!
+            missing_ids: list[str] = []
+            for item_dict in items_out:
+                if item_dict["sold"] or not item_dict["id"]:
+                    continue
+                iid = str(item_dict["id"])
+                entry = _ITEM_METRICS_CACHE.get(iid)
+                if entry:
+                    ts, m = entry
                     item_dict["views"] = m["views"]
                     item_dict["favorites"] = m["favorites"]
                     if m["created_at_ms"]:
                         item_dict["created_at_ms"] = m["created_at_ms"]
                         item_dict["age_days"] = m["age_days"]
+                    if force or (now - ts) >= _ITEM_METRICS_TTL:
+                        missing_ids.append(iid)
+                else:
+                    missing_ids.append(iid)
 
-                with ThreadPoolExecutor(max_workers=8) as pool:
-                    list(pool.map(_enrich_one, to_enrich))
+            if missing_ids:
+                _kick_metrics_refresh(missing_ids)
 
             rep_cfg = _auto_republish_cfg()
             diag_count = 0
@@ -2611,6 +2718,7 @@ async def api_items(request: Request) -> JSONResponse:
                 "ok": True,
                 "items": items_out,
                 "republish_days": rep_cfg["days"],
+                "metrics_pending": bool(missing_ids),
                 "stats": {
                     "total": len(items_out),
                     "active": len(active),
@@ -2648,7 +2756,7 @@ async def api_edit_item(request: Request) -> JSONResponse:
                 kwargs["condition"] = str(body["condition"])
             resp = _edit_item_safe_sync(client, item_id, **kwargs)
             if resp.ok:
-                _ITEM_METRICS_CACHE.pop(item_id, None)
+                _invalidate_items_cache(item_id)
             return _json_from_resp(resp), (200 if resp.ok else 400)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
@@ -2846,7 +2954,7 @@ async def api_drop_price(request: Request) -> JSONResponse:
                 new_price = max(1.0, round(cur - delta, 2))
             resp = _edit_item_safe_sync(client, item_id, price=new_price)
             if resp.ok:
-                _ITEM_METRICS_CACHE.pop(item_id, None)
+                _invalidate_items_cache(item_id)
                 return {"ok": True, "new_price": new_price, "message": f"Precio bajado a {new_price:.2f} € (Wallapop avisará a favoritos ❤️)"}, 200
             return _json_from_resp(resp), 400
         except Exception as exc:

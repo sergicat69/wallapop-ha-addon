@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.4.2";
+const CLIENT_VERSION = "2.4.3";
 
 const state = {
   orders3d: [],
@@ -942,12 +942,16 @@ $("#btn-send-bulk").addEventListener("click", async () => {
 });
 
 // --- My Items ---
-async function loadItems() {
+async function loadItems(opts = {}) {
+  const silent = Boolean(opts.silent);
+  const force = Boolean(opts.force);
   const box = $("#items-list");
-  box.innerHTML = `<div class="empty">Cargando anuncios...</div>`;
-  const data = await api("items");
+  if (!silent && !state.items.length) {
+    box.innerHTML = `<div class="empty">Cargando anuncios...</div>`;
+  }
+  const data = await api(force ? "items?force=1" : "items");
   if (!data.ok) {
-    box.innerHTML = `<div class="empty">${escapeHtml(data.error || "Error cargando anuncios")}</div>`;
+    if (!silent) box.innerHTML = `<div class="empty">${escapeHtml(data.error || "Error cargando anuncios")}</div>`;
     return;
   }
   state.items = data.items || [];
@@ -971,6 +975,10 @@ async function loadItems() {
     }
   }
   renderItems();
+  if (data.metrics_pending && !silent) {
+    clearTimeout(loadItems._t);
+    loadItems._t = setTimeout(() => loadItems({ silent: true }), 4000);
+  }
 }
 
 const DIAG_LABELS = {
@@ -1635,7 +1643,7 @@ async function refreshAll(silent = false) {
     if (ok) {
       if (active === "chats") await loadInbox();
       else loadInbox();
-      if (active === "items") await loadItems();
+      if (active === "items") await loadItems({ force: !silent });
     }
     if (!silent) showToast("Actualizado ✓");
   } finally {
