@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 2.5.0
+- **🍌 Estudio de Fotos Nano Banana en Publicar:** crea fotos profesionales a partir de tu foto real en 1 toque (**🍌 Estudio limpio**, **🏠 Ambiente lifestyle** o **✨ Mejorar luz**), elige portada tocando cualquier miniatura y borra las que no quieras con **`✕`** antes de publicar.
+- **#️⃣ Hashtags SEO automáticos en Wallapop:** los prompts de IA al *Publicar*, *Mejorar* y *Resubir + IA* añaden ahora de **5 a 8 `#hashtags` relevantes en español** al final de la descripción (siempre dentro del límite de 580/640 caracteres) para atraer más visitas en el buscador.
+
 ## 2.4.3
 - **⚡ Carga instantánea de Anuncios (< 0,5 s):** las visitas, favoritos y fechas se precargan en segundo plano en la Raspberry y se guardan en caché en disco (`/data/item_metrics_cache.json`) para que abrir *Anuncios* no espere nunca a 56 peticiones seguidas.
 

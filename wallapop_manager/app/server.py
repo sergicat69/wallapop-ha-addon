@@ -719,6 +719,96 @@ def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) ->
     return last_err
 
 
+_GEMINI_IMAGE_MODELS = [
+    "gemini-2.5-flash-image",
+    "gemini-3.1-flash-image-preview",
+    "gemini-2.0-flash-exp-image-generation",
+]
+
+_NANO_BANANA_PROMPTS = {
+    "studio": (
+        "Edita esta foto para crear una fotografía de producto profesional de estudio para Wallapop. "
+        "MANTÉN EXACTAMENTE el mismo producto real de la imagen (misma forma, colores, materiales y detalles, sin inventar ni deformar nada). "
+        "Sustituye el fondo por un fondo minimalista limpio de estudio (gris claro/blanco suave) con luz profesional difusa y sombra natural debajo del objeto."
+    ),
+    "lifestyle": (
+        "Crea una fotografía realista de estilo lifestyle para Wallapop colocando EXACTAMENTE el mismo objeto real de la imagen "
+        "(sin alterar su forma, color, textura ni detalles) en un entorno doméstico moderno, limpio y acorde al producto "
+        "(escritorio, estantería, salón o rincón decorado con luz natural cálida). Que parezca una foto real de catálogo."
+    ),
+    "enhance": (
+        "Mejora profesionalmente esta foto de producto para portada de Wallapop: corrige iluminación, nitidez, contraste y balance de blancos "
+        "para que el producto destaque y se vea súper limpio y profesional, manteniendo exactamente el objeto real sin inventar ni cambiar piezas."
+    ),
+}
+
+
+def _call_gemini_image_sync(raw_bytes: bytes, mime: str, style: str) -> tuple[dict[str, Any], int]:
+    key = _gemini_key()
+    if not key:
+        return {"ok": False, "error": "Configura tu clave API de Gemini en Ajustes para usar Nano Banana."}, 400
+    if not _ai_active():
+        return {"ok": False, "error": "La IA está desactivada. Actívala en el botón ✨ IA arriba."}, 400
+
+    prompt = _NANO_BANANA_PROMPTS.get(style, _NANO_BANANA_PROMPTS["studio"])
+    b64_in = base64.b64encode(raw_bytes).decode("ascii")
+    body = json.dumps(
+        {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inlineData": {"mimeType": mime, "data": b64_in}},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+        }
+    ).encode("utf-8")
+
+    last_err: tuple[dict[str, Any], int] = ({"ok": False, "error": "No se pudo generar la imagen con Nano Banana."}, 502)
+    for model in _GEMINI_IMAGE_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                for p in parts:
+                    inline = p.get("inlineData") or p.get("inline_data")
+                    if isinstance(inline, dict) and inline.get("data"):
+                        out_mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                        return {
+                            "ok": True,
+                            "image_b64": inline["data"],
+                            "mime_type": out_mime,
+                            "model": model,
+                        }, 200
+                last_err = ({"ok": False, "error": f"Nano Banana ({model}) no devolvió imagen. Prueba otro estilo."}, 502)
+        except urllib.error.HTTPError as he:
+            detail = ""
+            try:
+                detail = he.read().decode("utf-8", "replace")[:220]
+            except Exception:
+                pass
+            if he.code == 429:
+                last_err = (
+                    {
+                        "ok": False,
+                        "error": "Cuota de imágenes agotada en tu clave de Google AI Studio (HTTP 429). Activa facturación o espera al reinicio diario.",
+                    },
+                    429,
+                )
+                continue
+            last_err = ({"ok": False, "error": f"Error Nano Banana ({model}, HTTP {he.code}): {detail or he.reason}"}, 502)
+            if he.code in (400, 404, 500, 502, 503, 504):
+                continue
+            return last_err
+        except Exception as exc:
+            return {"ok": False, "error": f"Error Nano Banana: {exc}"}, 500
+    return last_err
+
+
 # --- Home Assistant Notification helper + Background Unread Watcher ---
 
 def _send_ha_notification_sync(title: str, message: str) -> tuple[bool, str]:
@@ -1147,10 +1237,10 @@ def _republish_item_sync(
                 "REGLAS SEO WALLAPOP:\n"
                 "- Pon las palabras clave que realmente buscan los compradores al principio del título (MÁXIMO 48 caracteres).\n"
                 "- Usa estructura limpia con saltos de línea e iconos con buen gusto (✨, ✅, 📦, 💬), sin inventar datos falsos.\n"
-                "- Incluye sinónimos naturales de búsqueda en la descripción y un cierre cercano indicando envío rápido o recogida en mano.\n"
+                "- Incluye sinónimos naturales de búsqueda en la descripción, un cierre cercano indicando envío rápido o recogida en mano y una última línea con 5 a 8 #hashtags relevantes en español (ej. #impresion3d #organizador #hogar #regalo).\n"
                 "Devuelve EXCLUSIVAMENTE JSON con:\n"
                 "- title: título SEO optimizado en español (MÁXIMO 48 caracteres)\n"
-                "- description: descripción mejorada y persuasiva en español (MÁXIMO 580 caracteres)\n\n"
+                "- description: descripción mejorada y persuasiva en español incluyendo los #hashtags al final (MÁXIMO 580 caracteres en total)\n\n"
                 f"Título actual: {title}\n"
                 f"Precio actual: {price_val} €\n"
                 f"Descripción actual: {description}\n"
@@ -1451,7 +1541,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.4.3",
+            "version": "2.5.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1942,6 +2032,20 @@ async def api_ai_extract_order(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_ai_enhance_photo(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("photo")
+    style = str(form.get("style") or "studio").strip().lower()
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Sube primero al menos una foto del producto."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+    mime = getattr(upload, "content_type", None) or "image/jpeg"
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_image_sync, raw, mime, style)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_ai_quote_message(request: Request) -> JSONResponse:
     body = await request.json()
     title = str(body.get("title") or "la pieza").strip()
@@ -2128,6 +2232,7 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
         "  1) Frase inicial llamativa describiendo el producto.\n"
         "  2) Lista con iconos (✨, 🎨, ✅, 📦) con detalles visibles (diseño, materiales/colores, usos ideales, estado).\n"
         "  3) Cierre cercano indicando envío rápido o recogida en mano y 'Cualquier duda pregúntame sin compromiso 😊'.\n"
+        "  4) Última línea con 5 a 8 #hashtags relevantes en español en minúsculas para mejorar búsquedas en Wallapop (ej. #impresion3d #organizador #hogar #regalo).\n"
         "  No inventes medidas ni marcas que no se vean en la foto.\n"
         "- price: número entero sugerido en euros (precio realista de segunda mano en España)\n"
         "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
@@ -2475,6 +2580,20 @@ async def api_ai_best_time(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_ai_enhance_photo(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("photo")
+    style = str(form.get("style") or "studio").strip().lower()
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Sube primero al menos una foto del producto."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+    mime = getattr(upload, "content_type", None) or "image/jpeg"
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_image_sync, raw, mime, style)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_scheduled_list(request: Request) -> JSONResponse:
     jobs = await anyio.to_thread.run_sync(_load_scheduled_jobs)
     out = [
@@ -2601,15 +2720,29 @@ async def api_ai_improve_item(request: Request) -> JSONResponse:
         "REGLAS SEO WALLAPOP:\n"
         "- Pon las palabras clave más buscadas al principio del título (MÁXIMO 48 caracteres).\n"
         "- Estructura visual limpia con saltos de línea e iconos con buen gusto (✨, ✅, 📦, 💬), sin inventar datos falsos.\n"
-        "- Incluye sinónimos naturales de búsqueda en la descripción y cierre cercano indicando envío rápido o recogida en mano.\n"
+        "- Incluye sinónimos naturales de búsqueda en la descripción, cierre cercano indicando envío rápido o recogida en mano y una última línea con 5 a 8 #hashtags relevantes en español (ej. #impresion3d #organizador #hogar #regalo).\n"
         "Devuelve EXCLUSIVAMENTE JSON con:\n"
         "- title: título SEO optimizado en español (MÁXIMO 48 caracteres)\n"
-        "- description: descripción mejorada y persuasiva en español (MÁXIMO 580 caracteres)\n\n"
+        "- description: descripción mejorada y persuasiva en español con #hashtags al final (MÁXIMO 580 caracteres en total)\n\n"
         f"Título actual: {title}\n"
         f"Precio actual: {price} €\n"
         f"Descripción actual: {description}\n"
     )
     payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], True)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_enhance_photo(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("photo")
+    style = str(form.get("style") or "studio").strip().lower()
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Sube primero al menos una foto del producto."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+    mime = getattr(upload, "content_type", None) or "image/jpeg"
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_image_sync, raw, mime, style)
     return JSONResponse(payload, status_code=status)
 
 
@@ -3081,6 +3214,7 @@ routes = [
     Route("/api/expenses/{exp_id}", api_expense_delete, methods=["DELETE"]),
     Route("/api/ai/scan-expenses", api_ai_scan_expenses, methods=["POST"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
+    Route("/api/ai/enhance-photo", api_ai_enhance_photo, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),
     Route("/api/scheduled", api_scheduled_list),

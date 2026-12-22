@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.4.3";
+const CLIENT_VERSION = "2.5.0";
 
 const state = {
   orders3d: [],
@@ -7,6 +7,7 @@ const state = {
   orderFilter: "all",
   monthFilter: "all",
   scannedExpenses: [],
+  publishPhotos: [],
   republishDays: 20,
   conversations: [],
   items: [],
@@ -1331,24 +1332,93 @@ $("#pub-shipping").addEventListener("change", () => {
   $("#pub-weight-wrap").classList.toggle("hidden", !$("#pub-shipping").checked);
 });
 
-$("#pub-photos").addEventListener("change", () => {
+function renderPublishPhotos() {
   const box = $("#pub-previews");
-  box.innerHTML = "";
+  const nbBox = $("#nb-studio-box");
+  nbBox.classList.toggle("hidden", !state.publishPhotos.length);
+  if (!state.publishPhotos.length) {
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = state.publishPhotos
+    .map(
+      (p, idx) => `
+      <div class="photo-thumb-wrap ${idx === 0 ? "cover" : ""}" data-photo-idx="${idx}" title="${idx === 0 ? "Portada" : "Toca para poner de portada"}">
+        <img src="${p.url}" alt="" />
+        <button type="button" class="photo-del-btn" data-photo-del="${idx}" title="Quitar">✕</button>
+        ${idx === 0 ? `<span class="photo-badge">⭐ Portada</span>` : p.source === "ai" ? `<span class="photo-badge">🍌 IA</span>` : ""}
+      </div>`
+    )
+    .join("");
+  $$("[data-photo-del]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.photoDel);
+      state.publishPhotos.splice(idx, 1);
+      renderPublishPhotos();
+    })
+  );
+  $$("[data-photo-idx]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const idx = Number(el.dataset.photoIdx);
+      if (idx > 0 && idx < state.publishPhotos.length) {
+        const [picked] = state.publishPhotos.splice(idx, 1);
+        state.publishPhotos.unshift(picked);
+        renderPublishPhotos();
+        showToast("Foto puesta como portada ⭐");
+      }
+    })
+  );
+}
+
+$("#pub-photos").addEventListener("change", () => {
   Array.from($("#pub-photos").files || []).forEach((f) => {
-    const img = document.createElement("img");
-    img.src = URL.createObjectURL(f);
-    box.appendChild(img);
+    state.publishPhotos.push({ file: f, url: URL.createObjectURL(f), source: "user" });
   });
+  $("#pub-photos").value = "";
+  renderPublishPhotos();
 });
 
+$$("[data-nb-style]").forEach((btn) =>
+  btn.addEventListener("click", async () => {
+    if (!state.publishPhotos.length) return showToast("Sube primero al menos una foto");
+    const style = btn.dataset.nbStyle;
+    const orig = btn.textContent;
+    $$("[data-nb-style]").forEach((b) => (b.disabled = true));
+    btn.textContent = "🍌 Creando...";
+    try {
+      const compressed = await compressImageForAI(state.publishPhotos[0].file, 1280);
+      const fd = new FormData();
+      fd.append("photo", compressed, "source.jpg");
+      fd.append("style", style);
+      const data = await api("ai/enhance-photo", { method: "POST", body: fd });
+      if (data.ok && data.image_b64) {
+        const mime = data.mime_type || "image/png";
+        const bin = atob(data.image_b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const ext = mime.includes("jpeg") ? "jpg" : "png";
+        const file = new File([bytes], `nano_banana_${style}_${Date.now()}.${ext}`, { type: mime });
+        state.publishPhotos.unshift({ file, url: URL.createObjectURL(file), source: "ai" });
+        renderPublishPhotos();
+        showToast("¡Foto creada con Nano Banana y puesta de portada! 🍌✨", 4000);
+      } else {
+        showToast(data.error || "No se pudo generar la foto con Nano Banana", 5000);
+      }
+    } finally {
+      $$("[data-nb-style]").forEach((b) => (b.disabled = false));
+      btn.textContent = orig;
+    }
+  })
+);
+
 $("#btn-ai-photo").addEventListener("click", async () => {
-  const files = $("#pub-photos").files;
-  if (!files || !files.length) return showToast("Sube primero al menos una foto");
+  if (!state.publishPhotos.length) return showToast("Sube primero al menos una foto");
   const btn = $("#btn-ai-photo");
   btn.disabled = true;
   btn.textContent = "✨ Analizando foto y categorías...";
   try {
-    const compressed = await compressImageForAI(files[0]);
+    const compressed = await compressImageForAI(state.publishPhotos[0].file);
     const fd = new FormData();
     fd.append("photo", compressed, "photo.jpg");
     fd.append("hint", $("#pub-ai-hint").value.trim());
@@ -1356,7 +1426,7 @@ $("#btn-ai-photo").addEventListener("click", async () => {
     if (data.ok && data.result) {
       const r = data.result;
       if (r.title) $("#pub-title").value = String(r.title).slice(0, 50);
-      if (r.description) $("#pub-description").value = r.description;
+      if (r.description) $("#pub-description").value = String(r.description).slice(0, 640);
       if (r.price != null) $("#pub-price").value = r.price;
       if (r.condition) $("#pub-condition").value = r.condition;
       if (r.max_weight_kg && $(`#pub-weight option[value="${r.max_weight_kg}"]`)) {
@@ -1378,7 +1448,7 @@ $("#btn-ai-photo").addEventListener("click", async () => {
         );
         chipsBox.classList.remove("hidden");
       }
-      showToast("¡Anuncio y categoría rellenados con IA! ✨", 3800);
+      showToast("¡Anuncio, #hashtags y categoría rellenados con IA! ✨", 3800);
     } else {
       showToast(data.error || "Configura tu clave Gemini en Ajustes", 4500);
     }
@@ -1390,12 +1460,14 @@ $("#btn-ai-photo").addEventListener("click", async () => {
 
 function resetPublishForm() {
   $("#publish-form").reset();
-  $("#pub-previews").innerHTML = "";
+  state.publishPhotos = [];
+  renderPublishPhotos();
   $("#pub-cat-search").value = "";
   $("#pub-cat-results").classList.add("hidden");
   $("#pub-cat-ai-chips").classList.add("hidden");
   $("#pub-cat-ai-chips").innerHTML = "";
   $("#pub-best-time-reason").classList.add("hidden");
+  $("#pub-market-box").classList.add("hidden");
   $("#pub-weight-wrap").classList.remove("hidden");
   selectCategory("10088", "Otros / General");
 }
@@ -1479,8 +1551,7 @@ $("#btn-ai-best-time").addEventListener("click", async () => {
 });
 
 $("#btn-schedule-publish").addEventListener("click", async () => {
-  const files = $("#pub-photos").files;
-  if (!files || !files.length) return showToast("Sube al menos una foto");
+  if (!state.publishPhotos.length) return showToast("Sube al menos una foto");
   if (!$("#pub-title").value.trim() || !$("#pub-price").value.trim()) {
     return showToast("Rellena título y precio");
   }
@@ -1492,7 +1563,7 @@ $("#btn-schedule-publish").addEventListener("click", async () => {
   btn.textContent = "Programando...";
   try {
     const fd = new FormData();
-    Array.from(files).forEach((f) => fd.append("photos", f));
+    state.publishPhotos.forEach((p) => fd.append("photos", p.file));
     fd.append("title", $("#pub-title").value);
     fd.append("price", $("#pub-price").value);
     fd.append("condition", $("#pub-condition").value);
@@ -1521,7 +1592,7 @@ $("#btn-cancel-publish").addEventListener("click", () => {
   const hasContent =
     $("#pub-title").value.trim() ||
     $("#pub-description").value.trim() ||
-    ($("#pub-photos").files && $("#pub-photos").files.length > 0);
+    state.publishPhotos.length > 0;
   if (hasContent && !confirm("¿Descartar este borrador de anuncio?")) return;
   resetPublishForm();
   showToast("Borrador cancelado");
@@ -1529,12 +1600,13 @@ $("#btn-cancel-publish").addEventListener("click", () => {
 
 $("#publish-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!state.publishPhotos.length) return showToast("Sube al menos una foto");
   const btn = $("#btn-publish");
   btn.disabled = true;
   btn.textContent = "Publicando...";
   try {
     const fd = new FormData();
-    Array.from($("#pub-photos").files || []).forEach((f) => fd.append("photos", f));
+    state.publishPhotos.forEach((p) => fd.append("photos", p.file));
     fd.append("title", $("#pub-title").value);
     fd.append("price", $("#pub-price").value);
     fd.append("condition", $("#pub-condition").value);

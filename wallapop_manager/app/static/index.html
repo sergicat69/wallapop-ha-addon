@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.4.3" />
+  <link rel="stylesheet" href="./static/style.css?v=2.5.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.4.3</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.5</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -169,10 +169,19 @@
           <h2>Publicar nuevo artículo</h2>
 
           <label class="field">
-            <span>Fotos (cámara o galería)</span>
-            <input id="pub-photos" type="file" accept="image/*" multiple required />
+            <span>Fotos (cámara o galería · toca una para portada)</span>
+            <input id="pub-photos" type="file" accept="image/*" multiple />
             <div id="pub-previews" class="photo-previews"></div>
           </label>
+
+          <div id="nb-studio-box" class="ai-box hidden">
+            <div class="muted small"><strong>🍌 Estudio de fotos Nano Banana:</strong> genera fotos profesionales a partir de tu portada</div>
+            <div class="nb-grid">
+              <button type="button" class="btn btn-secondary btn-compact" data-nb-style="studio">🍌 Estudio</button>
+              <button type="button" class="btn btn-secondary btn-compact" data-nb-style="lifestyle">🏠 Ambiente</button>
+              <button type="button" class="btn btn-secondary btn-compact" data-nb-style="enhance">✨ Mejorar luz</button>
+            </div>
+          </div>
 
           <div class="ai-box">
             <input id="pub-ai-hint" type="text" placeholder="Nota opcional para la IA (ej. casi sin uso, incluye caja)..." />
@@ -789,6 +798,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.4.3"></script>
+  <script src="./static/app.js?v=2.5.0"></script>
 </body>
 </html>
