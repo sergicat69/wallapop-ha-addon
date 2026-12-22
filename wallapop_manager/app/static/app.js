@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.3.0";
+const CLIENT_VERSION = "2.4.0";
 
 const state = {
   orders3d: [],
@@ -116,7 +116,7 @@ function fmtEur(v) {
 }
 
 // --- Modals & Android Back Navigation ---
-const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "changelog-modal"];
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "changelog-modal"];
 
 function openModal(id) {
   const el = $(`#${id}`);
@@ -344,6 +344,7 @@ async function loadSettings() {
   $("#set-auto-reply").checked = Boolean(data.auto_reply_enabled);
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
+  $("#set-negotiation-pct").value = String(data.negotiation_max_pct || 0);
   $("#set-weekly-summary").checked = data.weekly_summary_enabled !== false;
   $("#set-auto-republish").checked = Boolean(data.auto_republish_enabled);
   $("#set-republish-days").value = String(data.auto_republish_days || 20);
@@ -398,6 +399,7 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_reply_enabled: $("#set-auto-reply").checked,
     auto_reply_uncertain_mode: $("#set-uncertain-mode").value,
     seller_rules: $("#set-seller-rules").value.trim(),
+    negotiation_max_pct: Number($("#set-negotiation-pct").value || 0),
     weekly_summary_enabled: $("#set-weekly-summary").checked,
     auto_republish_enabled: $("#set-auto-republish").checked,
     auto_republish_days: Number($("#set-republish-days").value || 20),
@@ -540,6 +542,7 @@ function renderInbox() {
   const threeDaysMs = 3 * 86400 * 1000;
   const filtered = state.conversations.filter((c) => {
     if (state.chatFilter === "unread" && !(c.unread > 0)) return false;
+    if (state.chatFilter === "hot" && !c.hot_lead) return false;
     if (state.chatFilter === "need_reply" && c.last_message.from_self) return false;
     if (state.chatFilter === "waiting" && !c.last_message.from_self) return false;
     if (state.chatFilter === "cold") {
@@ -559,13 +562,19 @@ function renderInbox() {
     return;
   }
   list.innerHTML = filtered
-    .map(
-      (c) => `
+    .map((c) => {
+      const rVal = c.with_user.rating;
+      const ratingHtml =
+        typeof rVal === "number" && rVal > 0
+          ? `<span class="rating-pill">⭐ ${rVal.toFixed(1)}</span>`
+          : `<span class="rating-pill warn">⚠️ 0★</span>`;
+      const hotHtml = c.hot_lead ? `<span class="hot-badge" title="Comprador con alta intención">🔥</span>` : "";
+      return `
       <div class="chat-row ${!c.last_message.from_self ? "needs-reply" : ""}" data-id="${escapeHtml(c.id)}">
         <img class="chat-thumb" src="${escapeHtml(c.item.image_url || "./static/icon.svg")}" alt="" />
         <div class="chat-meta">
           <div class="chat-top">
-            <span class="chat-user">${escapeHtml(c.with_user.name)}</span>
+            <span class="chat-user">${hotHtml}${escapeHtml(c.with_user.name)}${ratingHtml}</span>
             <span class="chat-time">${formatTime(c.last_message.timestamp)}</span>
           </div>
           <div class="chat-item-title">${escapeHtml(c.item.title)} · ${c.item.price ?? ""}€</div>
@@ -573,8 +582,8 @@ function renderInbox() {
         </div>
         ${state.chatFilter === "cold" ? `<button type="button" class="btn-dismiss-cold" data-dismiss-cold="${escapeHtml(c.id)}" title="Quitar de fríos">✕ Quitar</button>` : ""}
         ${c.unread > 0 ? `<span class="unread-dot">${c.unread}</span>` : ""}
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
   $$(".btn-dismiss-cold").forEach((btn) =>
     btn.addEventListener("click", async (e) => {
@@ -955,9 +964,21 @@ async function loadItems() {
       const sc = state.stats.stale || 0;
       pillStale.textContent = `🚀 Resubir (>${state.republishDays}d)${sc ? ` · ${sc}` : ""}`;
     }
+    const pillDiag = $("#pill-diag");
+    if (pillDiag) {
+      const dc = state.stats.diag_count || 0;
+      pillDiag.textContent = `🩺 Diagnóstico${dc ? ` · ${dc}` : ""}`;
+    }
   }
   renderItems();
 }
+
+const DIAG_LABELS = {
+  hot_favs: "❤️ Muchos favs · baja 1 €",
+  low_seo: "🔍 Pocas visitas · mejora SEO",
+  low_conv: "📷 Pocos favs · revisa foto/precio",
+  stale: "⏳ Estancado · resubir arriba",
+};
 
 function formatItemDate(it) {
   if (!it.created_at_ms) return "";
@@ -971,6 +992,9 @@ function renderItems() {
   const box = $("#items-list");
   let filtered = state.items.filter((it) => {
     if (state.itemFilter === "active" && (it.sold || it.reserved)) return false;
+    if (state.itemFilter === "diag") {
+      if (it.sold || it.reserved || !it.diag || it.diag === "star") return false;
+    }
     if (state.itemFilter === "stale") {
       if (it.sold || it.reserved || it.age_days == null || it.age_days < state.republishDays) return false;
     }
@@ -982,6 +1006,9 @@ function renderItems() {
   if (state.itemFilter === "stale" && sort === "default") {
     filtered = [...filtered].sort((a, b) => (b.age_days || 0) - (a.age_days || 0));
   }
+  if (state.itemFilter === "diag" && sort === "default") {
+    filtered = [...filtered].sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
+  }
   if (sort === "price_desc") filtered = [...filtered].sort((a, b) => b.price - a.price);
   if (sort === "price_asc") filtered = [...filtered].sort((a, b) => a.price - b.price);
   if (sort === "title") filtered = [...filtered].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
@@ -990,7 +1017,9 @@ function renderItems() {
     box.innerHTML = `<div class="empty">${
       state.itemFilter === "stale"
         ? `¡Genial! No tienes anuncios activos con más de ${state.republishDays} días`
-        : "No hay anuncios con ese filtro"
+        : state.itemFilter === "diag"
+          ? "¡Todo tus anuncios activos están rindiendo genial! 🌟"
+          : "No hay anuncios con ese filtro"
     }</div>`;
     return;
   }
@@ -1006,13 +1035,22 @@ function renderItems() {
             : "";
       const dateTxt = formatItemDate(it);
       const statsTxt = `👁️ ${it.views || 0} · ❤️ ${it.favorites || 0}`;
-      const repubBtns =
+      const diagHtml =
+        state.itemFilter === "diag" && DIAG_LABELS[it.diag]
+          ? `<span class="diag-badge diag-${escapeHtml(it.diag)}">${DIAG_LABELS[it.diag]}</span>`
+          : "";
+      const actionBtns =
         state.itemFilter === "stale"
           ? `<div class="item-repub-actions">
                <button type="button" class="btn btn-secondary" data-repub-id="${escapeHtml(it.id)}" data-repub-ai="0">🚀 Resubir</button>
                <button type="button" class="btn btn-ai" data-repub-id="${escapeHtml(it.id)}" data-repub-ai="1">✨ + IA</button>
              </div>`
-          : "";
+          : state.itemFilter === "diag"
+            ? `<div class="item-repub-actions">
+                 <button type="button" class="btn btn-secondary" data-drop-id="${escapeHtml(it.id)}">-1 € ❤️</button>
+                 <button type="button" class="btn btn-ai" data-repub-id="${escapeHtml(it.id)}" data-repub-ai="1">✨ SEO</button>
+               </div>`
+            : "";
       return `
       <div class="item-card" data-id="${escapeHtml(it.id)}">
         <div class="item-img-wrap">
@@ -1022,11 +1060,12 @@ function renderItems() {
         <div class="item-body">
           <div class="item-price">${it.price ?? 0} €</div>
           <div class="item-title">${escapeHtml(it.title)}</div>
+          ${diagHtml}
           <div class="item-meta-row">
             <span>${dateTxt}</span>
             <span>${statsTxt}</span>
           </div>
-          ${repubBtns}
+          ${actionBtns}
         </div>
       </div>`;
     })
@@ -1036,6 +1075,28 @@ function renderItems() {
       e.stopPropagation();
       const useAi = btn.dataset.repubAi === "1";
       await triggerRepublish(btn.dataset.repubId, useAi, btn);
+    })
+  );
+  $$("[data-drop-id]").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.dropId;
+      if (!confirm("¿Bajar 1 € este anuncio para avisar a quienes lo tienen en favoritos?")) return;
+      btn.disabled = true;
+      btn.textContent = "Bajando...";
+      const res = await api(`items/${encodeURIComponent(id)}/drop-price`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delta: 1 }),
+      });
+      if (res.ok) {
+        showToast(res.message || "Precio bajado 1 € ✓", 4000);
+        loadItems();
+      } else {
+        showToast(res.error || "No se pudo bajar el precio", 4000);
+        btn.disabled = false;
+        btn.textContent = "-1 € ❤️";
+      }
     })
   );
   $$(".item-card").forEach((card) =>
@@ -1070,6 +1131,11 @@ function openEditItem(itemId) {
     ext.classList.remove("hidden");
   } else {
     ext.classList.add("hidden");
+  }
+  const mBox = $("#edit-market-box");
+  if (mBox) {
+    mBox.classList.add("hidden");
+    mBox.innerHTML = "";
   }
   openModal("edit-modal");
 }
@@ -1653,6 +1719,22 @@ function updateDashboardSummary() {
   $("#dash-costs").textContent = fmtEur(totalCosts);
   $("#dash-cost-split").textContent = `Ped: ${Math.round(orderCosts)}€ · Fil: ${Math.round(expTotal)}€`;
   $("#dash-unpaid").textContent = fmtEur(unpaidTotal);
+
+  const beWrap = $("#dash-breakeven");
+  if (beWrap) {
+    if (expTotal > 0) {
+      const pct = Math.min(100, Math.round((totalRev / expTotal) * 100));
+      const diff = expTotal - totalRev;
+      $("#breakeven-fill").style.width = `${pct}%`;
+      $("#breakeven-label").textContent =
+        diff <= 0
+          ? `100% cubierto ✅ · +${fmtEur(Math.abs(diff))} puro`
+          : `${pct}% · faltan ${fmtEur(diff)}`;
+      beWrap.classList.remove("hidden");
+    } else {
+      beWrap.classList.add("hidden");
+    }
+  }
 }
 
 function renderMonthlyChart() {
@@ -2271,6 +2353,220 @@ $("#btn-version").addEventListener("click", async () => {
   $("#changelog-body").innerHTML = renderSimpleMarkdown(data.markdown || "");
 });
 $("#changelog-back").addEventListener("click", () => closeModal("changelog-modal"));
+
+// --- Espía de Precio de Mercado ---
+async function checkMarketPrice(query, boxEl, btnEl) {
+  const q = String(query || "").trim();
+  if (!q) return showToast("Escribe primero un título para buscar competencia");
+  const orig = btnEl.textContent;
+  btnEl.disabled = true;
+  btnEl.textContent = "Buscando en Wallapop...";
+  try {
+    const data = await api(`market-price?q=${encodeURIComponent(q)}`);
+    if (!data.ok || !data.count) {
+      boxEl.innerHTML = `<div class="muted">No se encontraron anuncios similares para «${escapeHtml(q)}».</div>`;
+      boxEl.classList.remove("hidden");
+      return;
+    }
+    const compsHtml = (data.competitors || [])
+      .map(
+        (c) => `
+        <a class="market-comp" href="${escapeHtml(c.url || "#")}" target="_blank" rel="noopener">
+          <span>${escapeHtml(c.title)}${c.city ? ` (${escapeHtml(c.city)})` : ""}</span>
+          <strong>${fmtEur(c.price)}</strong>
+        </a>`
+      )
+      .join("");
+    boxEl.innerHTML = `
+      <div class="market-stats">
+        <div class="market-stat"><strong>${fmtEur(data.min_price)}</strong><span>Mínimo</span></div>
+        <div class="market-stat"><strong>${fmtEur(data.median_price)}</strong><span>Mediana</span></div>
+        <div class="market-stat"><strong>${fmtEur(data.max_price)}</strong><span>Máximo</span></div>
+      </div>
+      <div class="muted small">${data.count} anuncios similares analizados en Wallapop España:</div>
+      <div>${compsHtml}</div>`;
+    boxEl.classList.remove("hidden");
+  } finally {
+    btnEl.disabled = false;
+    btnEl.textContent = orig;
+  }
+}
+
+$("#btn-edit-market").addEventListener("click", () =>
+  checkMarketPrice($("#edit-title").value, $("#edit-market-box"), $("#btn-edit-market"))
+);
+$("#btn-pub-market").addEventListener("click", () =>
+  checkMarketPrice($("#pub-title").value, $("#pub-market-box"), $("#btn-pub-market"))
+);
+
+// --- Panel Empresarial (Ventas / Trimestres / CRM / Reputación) ---
+let activeBizTab = "sales";
+
+async function renderBusinessTab(tab) {
+  activeBizTab = tab;
+  $$("#biz-tabs .pill").forEach((p) => p.classList.toggle("active", p.dataset.biz === tab));
+  const body = $("#biz-body");
+  if (tab === "sales") {
+    body.innerHTML = `<div class="empty">Cargando ventas de Wallapop...</div>`;
+    const data = await api("sales");
+    if (!data.ok) {
+      body.innerHTML = `<div class="empty">${escapeHtml(data.error || "Error cargando ventas")}</div>`;
+      return;
+    }
+    const ongoing = data.ongoing || [];
+    const completed = data.completed || [];
+    const renderTx = (tx, isDone) => {
+      const details = (tx.details || [])
+        .map((d) => `${d.title ? `${d.title}: ` : ""}${d.description}`)
+        .join(" · ");
+      const numMatch = String(tx.price || "").replace(",", ".").match(/[\d.]+/);
+      const numPrice = numMatch ? Number(numMatch[0]) : 0;
+      return `
+        <div class="biz-card">
+          <div class="biz-card-top">
+            <span class="biz-card-title">${escapeHtml(tx.title || "Venta")}</span>
+            <strong class="accent-txt">${escapeHtml(tx.price || "")}</strong>
+          </div>
+          <div class="biz-card-sub">${escapeHtml(tx.detail || "")}${details ? `<br/>${escapeHtml(details)}` : ""}</div>
+          <button type="button" class="btn btn-secondary btn-compact" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-price="${numPrice}" data-tx-done="${isDone ? "1" : "0"}">+ Pasar al Dashboard</button>
+        </div>`;
+    };
+    body.innerHTML =
+      `<h4 style="margin:4px 0 0;">🚚 En curso (${ongoing.length})</h4>` +
+      (ongoing.length ? ongoing.map((t) => renderTx(t, false)).join("") : `<div class="muted small">Sin ventas en curso.</div>`) +
+      `<h4 style="margin:12px 0 0;">✅ Completadas (${completed.length})</h4>` +
+      (completed.length ? completed.slice(0, 15).map((t) => renderTx(t, true)).join("") : `<div class="muted small">Sin ventas completadas todavía.</div>`);
+    $$("[data-tx-title]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const isDone = btn.dataset.txDone === "1";
+        closeModal("business-modal");
+        openOrderModal(null);
+        $("#ord-title").value = btn.dataset.txTitle;
+        $("#ord-price").value = Number(btn.dataset.txPrice || 0);
+        $("#ord-status").value = isDone ? "delivered" : "in_progress";
+        $("#ord-paid").checked = isDone;
+        updateOrderLiveCalc();
+      })
+    );
+    return;
+  }
+
+  if (tab === "quarters") {
+    const year = new Date().getFullYear();
+    const qs = [0, 1, 2, 3].map((i) => ({ label: `T${i + 1} ${year}`, r3d: 0, rweb: 0, cost: 0 }));
+    state.orders3d.forEach((o) => {
+      if (o.status !== "delivered") return;
+      const d = new Date(o.created_at || o.updated_at || Date.now());
+      if (d.getFullYear() !== year) return;
+      const q = qs[Math.floor(d.getMonth() / 3)];
+      if ((o.category || "3d") === "web") q.rweb += Number(o.price || 0);
+      else q.r3d += Number(o.price || 0);
+      q.cost += Number(o.total_cost || 0);
+    });
+    state.expenses.forEach((e) => {
+      const d = new Date(e.created_at || e.updated_at || Date.now());
+      if (d.getFullYear() !== year) return;
+      qs[Math.floor(d.getMonth() / 3)].cost += Number(e.amount || 0);
+    });
+    body.innerHTML =
+      `<div class="muted small">Resumen trimestral orientativo del año ${year} (pedidos entregados + gastos de bobinas).</div>` +
+      `<div class="quarter-grid">` +
+      qs
+        .map((q) => {
+          const rev = q.r3d + q.rweb;
+          const net = rev - q.cost;
+          return `
+            <div class="quarter-card">
+              <h4>${q.label}</h4>
+              <div class="quarter-net ${net < 0 ? "neg" : ""}">${net >= 0 ? "+" : ""}${fmtEur(net)}</div>
+              <div class="quarter-row"><span>3D</span><strong>${fmtEur(q.r3d)}</strong></div>
+              <div class="quarter-row"><span>Web</span><strong>${fmtEur(q.rweb)}</strong></div>
+              <div class="quarter-row"><span>Gastos</span><strong>-${fmtEur(q.cost)}</strong></div>
+            </div>`;
+        })
+        .join("") +
+      `</div>`;
+    return;
+  }
+
+  if (tab === "crm") {
+    const map = new Map();
+    state.orders3d.forEach((o) => {
+      const rawName = String(o.client || "").trim();
+      if (!rawName || o.status === "cancelled") return;
+      const key = rawName.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { name: rawName, count: 0, spent: 0, profit: 0, lastTitle: o.title, lastTs: 0 });
+      }
+      const c = map.get(key);
+      c.count += 1;
+      c.spent += Number(o.price || 0);
+      c.profit += Number(o.profit || 0);
+      const ts = o.created_at || o.updated_at || 0;
+      if (ts >= c.lastTs) {
+        c.lastTs = ts;
+        c.lastTitle = o.title;
+      }
+    });
+    const clients = Array.from(map.values()).sort((a, b) => b.spent - a.spent);
+    if (!clients.length) {
+      body.innerHTML = `<div class="empty">Añade el nombre del cliente en tus pedidos para construir tu lista de clientes recurrentes.</div>`;
+      return;
+    }
+    body.innerHTML = clients
+      .map(
+        (c) => `
+        <div class="biz-card">
+          <div class="biz-card-top">
+            <span class="biz-card-title">👤 ${escapeHtml(c.name)} ${c.count > 1 ? `<span class="ord-badge delivered">${c.count} pedidos</span>` : ""}</span>
+            <strong class="accent-txt">${fmtEur(c.spent)}</strong>
+          </div>
+          <div class="biz-card-sub">Beneficio: ${fmtEur(c.profit)} · Último: ${escapeHtml(c.lastTitle)}</div>
+        </div>`
+      )
+      .join("");
+    return;
+  }
+
+  if (tab === "reputation") {
+    body.innerHTML = `<div class="empty">Cargando tu reputación en Wallapop...</div>`;
+    const data = await api("reputation");
+    if (!data.ok) {
+      body.innerHTML = `<div class="empty">${escapeHtml(data.error || "Error cargando reputación")}</div>`;
+      return;
+    }
+    const avgTxt = data.rating_average != null ? `⭐ ${data.rating_average}` : "—";
+    const revs = (data.reviews || [])
+      .map(
+        (r) => `
+        <div class="biz-card">
+          <div class="biz-card-top">
+            <span class="biz-card-title">${escapeHtml(r.user_name)}</span>
+            <span class="rating-pill">⭐ ${escapeHtml(r.rating)}</span>
+          </div>
+          ${r.item_title ? `<div class="muted small">${escapeHtml(r.item_title)}</div>` : ""}
+          <div class="biz-card-sub">${escapeHtml(r.comments || "Sin comentario")}</div>
+        </div>`
+      )
+      .join("");
+    body.innerHTML = `
+      <div class="market-stats">
+        <div class="market-stat"><strong>${avgTxt}</strong><span>Valoración</span></div>
+        <div class="market-stat"><strong>${data.reviews_count || 0}</strong><span>Reseñas</span></div>
+        <div class="market-stat"><strong>${data.sales_count || 0}</strong><span>Ventas</span></div>
+      </div>
+      ${revs || `<div class="muted small">Sin reseñas recientes.</div>`}`;
+  }
+}
+
+$("#btn-open-business").addEventListener("click", () => {
+  openModal("business-modal");
+  renderBusinessTab(activeBizTab);
+});
+$("#business-back").addEventListener("click", () => closeModal("business-modal"));
+$$("#biz-tabs .pill").forEach((p) =>
+  p.addEventListener("click", () => renderBusinessTab(p.dataset.biz))
+);
 
 $("#rates-form").addEventListener("submit", async (e) => {
   e.preventDefault();

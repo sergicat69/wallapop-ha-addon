@@ -35,6 +35,7 @@ from wallapop_mcp.config import (
     save_credentials,
     save_session,
 )
+from wallapop_mcp.models import median_price, parse_sdui_transactions
 from wallapop_mcp.session import SessionError, build_client, session_info
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -549,10 +550,16 @@ def _decide_auto_reply_sync(
         f"Conversación reciente:\n{transcript}\n\n"
         "Clasifica en EXACTAMENTE uno de estos 3 valores para 'decision':\n"
         "1. 'reply': SOLO si estás 100% seguro de la respuesta según el anuncio o las reglas del vendedor "
-        "(por ejemplo: sigue disponible, sí hago envíos, se recoge en la ciudad indicada, o un dato que aparece explícitamente en la descripción).\n"
+        "(por ejemplo: sigue disponible, sí hago envíos, se recoge en la ciudad indicada, o un dato que aparece explícitamente en la descripción). "
+        + (
+            f"Si el comprador regatea y su oferta está dentro de un descuento máximo del {int(_load_settings().get('negotiation_max_pct') or 0)}% sobre {item_price} €, puedes responder amablemente aceptando o proponiendo cerrar el trato por Wallapop. "
+            if int(_load_settings().get("negotiation_max_pct") or 0) > 0
+            else ""
+        )
+        + "Si el artículo es de impresión 3D y encaja de forma natural, puedes ofrecer personalización de color o pack de varias unidades con descuento (sin sonar forzado).\n"
         "2. 'check_and_confirm': Si el comprador pregunta un detalle físico, de estado, medidas, piezas o accesorios concretos "
         "(como si incluye monedas, cables, caja, medidas exactas, etc.) que NO está seguro en la descripción y requiere que el vendedor lo revise en casa.\n"
-        "3. 'escalate': Si es una oferta/regateo de precio, queja, petición de WhatsApp/pago externo, conversación ambigua o cualquier cosa delicada.\n\n"
+        "3. 'escalate': Si es una oferta/regateo fuerte fuera de margen, queja, petición de WhatsApp/pago externo, conversación ambigua o cualquier cosa delicada.\n\n"
         "Devuelve EXCLUSIVAMENTE un JSON con:\n"
         "- decision: 'reply' | 'check_and_confirm' | 'escalate'\n"
         "- reply_text: texto corto, natural y cercano en español de España (1-2 frases, sin comillas). "
@@ -892,11 +899,14 @@ def _republish_item_sync(
         ai_improved = False
         if use_ai and _ai_active():
             prompt = (
-                "Refresca y mejora ligeramente este anuncio de Wallapop España para resubirlo arriba y que llame más la atención, "
-                "usando saltos de línea e iconos con buen gusto (✨, ✅, 📦, 💬) sin inventar datos falsos.\n"
+                "Optimiza el SEO y el atractivo comercial de este anuncio de Wallapop España para resubirlo arriba del todo y multiplicar visitas y ventas.\n"
+                "REGLAS SEO WALLAPOP:\n"
+                "- Pon las palabras clave que realmente buscan los compradores al principio del título (MÁXIMO 48 caracteres).\n"
+                "- Usa estructura limpia con saltos de línea e iconos con buen gusto (✨, ✅, 📦, 💬), sin inventar datos falsos.\n"
+                "- Incluye sinónimos naturales de búsqueda en la descripción y un cierre cercano indicando envío rápido o recogida en mano.\n"
                 "Devuelve EXCLUSIVAMENTE JSON con:\n"
-                "- title: título atractivo en español (MÁXIMO 48 caracteres)\n"
-                "- description: descripción mejorada en español\n\n"
+                "- title: título SEO optimizado en español (MÁXIMO 48 caracteres)\n"
+                "- description: descripción mejorada y persuasiva en español\n\n"
                 f"Título actual: {title}\n"
                 f"Precio actual: {price_val} €\n"
                 f"Descripción actual: {description}\n"
@@ -1189,7 +1199,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.3.0",
+            "version": "2.4.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1219,6 +1229,7 @@ async def api_settings_get(request: Request) -> JSONResponse:
             "ai_enabled": _ai_active(),
             "auto_reply_enabled": _auto_reply_enabled(),
             "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
+            "negotiation_max_pct": int(_load_settings().get("negotiation_max_pct") or 0),
             "seller_rules": _seller_rules(),
             "weekly_summary_enabled": _weekly_summary_enabled(),
             "auto_reply_logs": (st.get("logs") or [])[:15],
@@ -1255,6 +1266,8 @@ async def api_settings_save(request: Request) -> JSONResponse:
             updates["auto_reply_uncertain_mode"] = mode
     if "seller_rules" in body:
         updates["seller_rules"] = str(body["seller_rules"] or "").strip()
+    if "negotiation_max_pct" in body:
+        updates["negotiation_max_pct"] = max(0, min(30, int(body["negotiation_max_pct"] or 0)))
     if "weekly_summary_enabled" in body:
         updates["weekly_summary_enabled"] = bool(body["weekly_summary_enabled"])
     if "auto_republish_enabled" in body:
@@ -1476,10 +1489,18 @@ async def api_inbox(request: Request) -> JSONResponse:
                 else:
                     eff_unread = raw_unread
                 unread_total += eff_unread
+                last_txt_low = str(last.get("text", "") or "").lower()
+                is_hot = (not from_self) and bool(
+                    re.search(
+                        r"\b(hoy|ahora|env[ií]o|comprar|compro|quedar|quedo|me lo quedo|recoger|bizum|oferta|cu[aá]ndo|direcci[oó]n|trato|paso a por|lo quiero)\b",
+                        last_txt_low,
+                    )
+                )
                 convs.append(
                     {
                         "id": cid,
                         "unread": eff_unread,
+                        "hot_lead": is_hot,
                         "dismissed_cold": cid in dismissed,
                         "with_user": {
                             "name": user.get("name", "Usuario"),
@@ -2324,12 +2345,14 @@ async def api_ai_improve_item(request: Request) -> JSONResponse:
     price = body.get("price", "")
 
     prompt = (
-        "Mejora este anuncio de Wallapop España para hacerlo mucho más atractivo, completo y fácil de leer, "
-        "usando saltos de línea e iconos/emojis con buen gusto (✨, ✅, 📦, 💬). "
-        "Incluye una frase gancho, puntos clave con iconos y un cierre cercano (sin inventar datos falsos).\n"
+        "Optimiza el SEO y el atractivo comercial de este anuncio de Wallapop España para multiplicar visitas y ventas.\n"
+        "REGLAS SEO WALLAPOP:\n"
+        "- Pon las palabras clave más buscadas al principio del título (MÁXIMO 48 caracteres).\n"
+        "- Estructura visual limpia con saltos de línea e iconos con buen gusto (✨, ✅, 📦, 💬), sin inventar datos falsos.\n"
+        "- Incluye sinónimos naturales de búsqueda en la descripción y cierre cercano indicando envío rápido o recogida en mano.\n"
         "Devuelve EXCLUSIVAMENTE JSON con:\n"
-        "- title: título optimizado en español (MÁXIMO 48 caracteres)\n"
-        "- description: descripción mejorada y bien estructurada en español\n\n"
+        "- title: título SEO optimizado en español (MÁXIMO 48 caracteres)\n"
+        "- description: descripción mejorada y persuasiva en español\n\n"
         f"Título actual: {title}\n"
         f"Precio actual: {price} €\n"
         f"Descripción actual: {description}\n"
@@ -2381,6 +2404,27 @@ async def api_items(request: Request) -> JSONResponse:
                         }
                     )
             rep_cfg = _auto_republish_cfg()
+            diag_count = 0
+            for i in items_out:
+                if i["sold"] or i["reserved"]:
+                    i["diag"] = ""
+                    continue
+                age = i["age_days"] or 0
+                views = i["views"] or 0
+                favs = i["favorites"] or 0
+                if favs >= 4:
+                    diag = "hot_favs"
+                elif age >= 7 and views < 20:
+                    diag = "low_seo"
+                elif views >= 40 and favs <= 1:
+                    diag = "low_conv"
+                elif age >= rep_cfg["days"]:
+                    diag = "stale"
+                else:
+                    diag = "star"
+                i["diag"] = diag
+                if diag != "star":
+                    diag_count += 1
             active = [i for i in items_out if not i["sold"] and not i["reserved"]]
             reserved = [i for i in items_out if i["reserved"] and not i["sold"]]
             sold = [i for i in items_out if i["sold"]]
@@ -2396,6 +2440,7 @@ async def api_items(request: Request) -> JSONResponse:
                     "reserved": len(reserved),
                     "sold": len(sold),
                     "stale": len(stale),
+                    "diag_count": diag_count,
                     "total_value": total_value,
                 },
             }, 200
@@ -2478,6 +2523,156 @@ async def api_republish_item(request: Request) -> JSONResponse:
         body.get("price"),
         bool(body.get("use_ai", False)),
     )
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_sales(request: Request) -> JSONResponse:
+    def _run():
+        try:
+            client = _get_client()
+            r_on = client.selling("ongoing")
+            r_co = client.selling("completed")
+            ongoing = parse_sdui_transactions(r_on.data) if r_on.ok else []
+            completed = parse_sdui_transactions(r_co.data) if r_co.ok else []
+            return {"ok": True, "ongoing": ongoing, "completed": completed}, 200
+        except SessionError as exc:
+            return {"ok": False, "error": str(exc)}, 401
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_market_price(request: Request) -> JSONResponse:
+    q = str(request.query_params.get("q") or "").strip()
+    if not q:
+        return JSONResponse({"ok": False, "error": "Indica un término de búsqueda."}, status_code=400)
+
+    def _run():
+        try:
+            client = _get_client()
+            items = client.search(keywords=q, pages=1)
+            prices = [float(it.price) for it in items if float(getattr(it, "price", 0) or 0) > 0]
+            if not prices:
+                return {"ok": True, "query": q, "count": 0, "competitors": []}, 200
+            competitors = [
+                {
+                    "title": getattr(it, "title", ""),
+                    "price": round(float(getattr(it, "price", 0) or 0), 2),
+                    "city": getattr(it, "city", ""),
+                    "url": getattr(it, "url", ""),
+                }
+                for it in items
+                if float(getattr(it, "price", 0) or 0) > 0
+            ][:6]
+            return {
+                "ok": True,
+                "query": q,
+                "count": len(prices),
+                "min_price": round(min(prices), 2),
+                "median_price": round(median_price(prices), 2),
+                "max_price": round(max(prices), 2),
+                "competitors": competitors,
+            }, 200
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_reputation(request: Request) -> JSONResponse:
+    def _run():
+        try:
+            client = _get_client()
+            user_hash = _extract_user_hash(client)
+            if not user_hash:
+                return {"ok": False, "error": "Sin sesión de Wallapop"}, 401
+            stats = {}
+            reviews_raw: list[dict[str, Any]] = []
+            try:
+                stats = client.seller_stats(user_hash) or {}
+            except Exception:
+                stats = {}
+            try:
+                reviews_raw = client.seller_reviews(user_hash) or []
+            except Exception:
+                reviews_raw = []
+
+            rating_avg = stats.get("rating_average")
+            if rating_avg is None and isinstance(stats.get("ratings"), list):
+                for entry in stats["ratings"]:
+                    if isinstance(entry, dict) and entry.get("type") == "reviews":
+                        rating_avg = entry.get("value")
+                        break
+            if isinstance(rating_avg, (int, float)):
+                rating_avg = round(float(rating_avg), 2)
+
+            counters: dict[str, int] = {}
+            for c in stats.get("counters") or []:
+                if isinstance(c, dict) and c.get("type"):
+                    try:
+                        counters[str(c["type"])] = int(c.get("value") or 0)
+                    except Exception:
+                        pass
+
+            reviews_out = []
+            for rv in reviews_raw[:10]:
+                if not isinstance(rv, dict):
+                    continue
+                review_data = rv.get("review") if isinstance(rv.get("review"), dict) else rv
+                user_obj = rv.get("user") if isinstance(rv.get("user"), dict) else {}
+                item_obj = rv.get("item") if isinstance(rv.get("item"), dict) else {}
+                reviews_out.append(
+                    {
+                        "rating": review_data.get("scoring") or review_data.get("rating") or 5,
+                        "comments": str(review_data.get("comments") or review_data.get("text") or "").strip(),
+                        "user_name": str(user_obj.get("micro_name") or user_obj.get("name") or "Usuario"),
+                        "item_title": str(item_obj.get("title") or ""),
+                        "date": review_data.get("date") or rv.get("date") or "",
+                    }
+                )
+            return {
+                "ok": True,
+                "rating_average": rating_avg,
+                "reviews_count": counters.get("reviews", len(reviews_raw)),
+                "sales_count": counters.get("sells", counters.get("sales", 0)),
+                "purchases_count": counters.get("buys", counters.get("purchases", 0)),
+                "reviews": reviews_out,
+            }, 200
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_drop_price(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    def _run():
+        try:
+            client = _get_client()
+            if body.get("new_price") not in (None, ""):
+                new_price = max(1.0, round(float(body["new_price"]), 2))
+            else:
+                delta = float(body.get("delta") or 1.0)
+                it = client.item(item_id, authed=True)
+                cur = float(getattr(it, "price", 0) or 0)
+                new_price = max(1.0, round(cur - delta, 2))
+            resp = client.edit_item(item_id, price=new_price)
+            if resp.ok:
+                return {"ok": True, "new_price": new_price, "message": f"Precio bajado a {new_price:.2f} € (Wallapop avisará a favoritos ❤️)"}, 200
+            return _json_from_resp(resp), 400
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
 
 
@@ -2609,6 +2804,10 @@ routes = [
     Route("/api/items/{item_id}", api_edit_item, methods=["PUT"]),
     Route("/api/items/{item_id}/action", api_item_action, methods=["POST"]),
     Route("/api/items/{item_id}/republish", api_republish_item, methods=["POST"]),
+    Route("/api/items/{item_id}/drop-price", api_drop_price, methods=["POST"]),
+    Route("/api/sales", api_sales),
+    Route("/api/market-price", api_market_price),
+    Route("/api/reputation", api_reputation),
     Route("/api/categories", api_categories),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
 ]

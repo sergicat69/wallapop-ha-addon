@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.3.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.4.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.3</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.4</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -73,12 +73,20 @@
               <strong id="dash-unpaid">0,00 €</strong>
             </div>
           </div>
+          <div id="dash-breakeven" class="breakeven-wrap hidden">
+            <div class="breakeven-txt">
+              <span>Punto de equilibrio (bobinas/gastos)</span>
+              <strong id="breakeven-label">0%</strong>
+            </div>
+            <div class="breakeven-bar"><div id="breakeven-fill" class="breakeven-fill"></div></div>
+          </div>
         </div>
 
         <div class="dash-toolbar">
           <select id="dash-month-filter" class="month-select" aria-label="Filtrar por mes">
             <option value="all">📅 Todos los meses</option>
           </select>
+          <button id="btn-open-business" type="button" class="btn btn-secondary btn-compact">💼 Negocio</button>
           <button id="btn-toggle-chart" type="button" class="btn btn-secondary btn-compact">📊 Gráfica</button>
           <button id="btn-export-csv" type="button" class="btn btn-secondary btn-compact">📤 CSV</button>
         </div>
@@ -119,6 +127,7 @@
         <div class="filter-pills" id="chat-filters">
           <button class="pill active" data-filter="all">Todos</button>
           <button class="pill" data-filter="unread">Sin leer</button>
+          <button class="pill" data-filter="hot">🔥 Calientes</button>
           <button class="pill" data-filter="need_reply">Por contestar</button>
           <button class="pill" data-filter="cold">❄️ Fríos (&gt;3d)</button>
           <button class="pill" data-filter="waiting">Esperando</button>
@@ -146,6 +155,7 @@
         <div class="filter-pills" id="item-filters">
           <button class="pill active" data-filter="all">Todos</button>
           <button class="pill" data-filter="active">Activos</button>
+          <button class="pill" data-filter="diag" id="pill-diag">🩺 Diagnóstico</button>
           <button class="pill" data-filter="stale" id="pill-stale">🚀 Resubir (&gt;20d)</button>
           <button class="pill" data-filter="reserved">Reservados</button>
           <button class="pill" data-filter="sold">Vendidos</button>
@@ -190,6 +200,9 @@
               </select>
             </label>
           </div>
+
+          <button id="btn-pub-market" type="button" class="btn btn-secondary btn-full">📈 Ver precio de mercado</button>
+          <div id="pub-market-box" class="market-box hidden"></div>
 
           <div class="field">
             <span>Categoría oficial de Wallapop</span>
@@ -288,6 +301,15 @@
           <label class="field">
             <span>Tus reglas de vendedor (para que conteste como tú)</span>
             <textarea id="set-seller-rules" rows="3" placeholder="Ej. Recogida en Santa Perpètua de Mogoda, también hago envíos. Precios poco negociables."></textarea>
+          </label>
+          <label class="field">
+            <span>Margen máx. de regateo automático</span>
+            <select id="set-negotiation-pct">
+              <option value="0">0% · No bajar precio automáticamente</option>
+              <option value="5">Hasta 5% de descuento</option>
+              <option value="10">Hasta 10% de descuento</option>
+              <option value="15">Hasta 15% de descuento</option>
+            </select>
           </label>
           <label class="field checkbox-field inline-check">
             <input id="set-weekly-summary" type="checkbox" checked />
@@ -442,6 +464,7 @@
       <button class="chip chip-ai" data-ai-tone="firme">✨ Firme precio</button>
       <button class="chip chip-ai" data-ai-tone="quedada">✨ Quedada/Envío</button>
       <button class="chip" data-text="¡Hola! Sí, sigue disponible 😊">Disponible</button>
+      <button class="chip" data-text="¡Muchas gracias por la compra! Si todo te ha llegado perfecto, te agradecería muchísimo una valoración de 5 estrellas ⭐ ¡Cualquier cosa aquí me tienes!">⭐ Pedir reseña</button>
     </div>
     <form id="reply-form" class="reply-bar">
       <input id="reply-input" type="text" placeholder="Escribe un mensaje..." autocomplete="off" required />
@@ -498,6 +521,8 @@
           <span>Precio (€)</span>
           <input id="edit-price" type="number" step="0.01" min="0" required />
         </label>
+        <button id="btn-edit-market" type="button" class="btn btn-secondary btn-full">📈 Ver precio de mercado</button>
+        <div id="edit-market-box" class="market-box hidden"></div>
         <label class="field">
           <span>Descripción</span>
           <textarea id="edit-description" rows="5"></textarea>
@@ -730,6 +755,26 @@
     </div>
   </div>
 
+  <!-- BUSINESS MODAL (Ventas / Trimestres / CRM / Reputación) -->
+  <div id="business-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="business-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">💼 Panel Empresarial</div>
+        <div class="modal-subtitle">Ventas, Trimestres, Clientes y Reputación</div>
+      </div>
+    </div>
+    <div class="modal-body form-stack">
+      <div class="filter-pills" id="biz-tabs">
+        <button class="pill active" data-biz="sales">📦 Ventas</button>
+        <button class="pill" data-biz="quarters">📊 Trimestres</button>
+        <button class="pill" data-biz="crm">👥 Clientes</button>
+        <button class="pill" data-biz="reputation">⭐ Reputación</button>
+      </div>
+      <div id="biz-body" class="form-stack"></div>
+    </div>
+  </div>
+
   <!-- CHANGELOG / NOVEDADES MODAL -->
   <div id="changelog-modal" class="modal hidden">
     <div class="modal-header">
@@ -744,6 +789,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.3.0"></script>
+  <script src="./static/app.js?v=2.4.0"></script>
 </body>
 </html>

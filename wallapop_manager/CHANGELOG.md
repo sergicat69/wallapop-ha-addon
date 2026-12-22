@@ -1,5 +1,13 @@
 # Historial de cambios
 
+## 2.4.0
+- **💼 Panel Empresarial (`💼 Negocio` en el Dashboard):** 4 pestañas nuevas: **📦 Ventas** (ventas reales de Wallapop en curso/completadas con botón para pasarlas al Dashboard), **📊 Trimestres** (T1–T4 con ingresos 3D, Web, gastos y neto), **👥 Clientes (CRM)** (clientes recurrentes y total gastado) y **⭐ Reputación** (media de estrellas, ventas y últimas reseñas).
+- **📉 Barra de Punto de Equilibrio (Break-even):** muestra en el Dashboard cuánto te falta (o si ya has cubierto el 100%) para amortizar los gastos en bobinas y material.
+- **🩺 Diagnóstico de Anuncios + `-1 €` para avisar a favoritos:** detecta anuncios con muchos favoritos sin cierre, falta de SEO o baja conversión, con acciones rápidas de **`-1 € (avisar ❤️)`** y **`✨ SEO + Resubir`**.
+- **📈 Espía de Precio de Mercado (`search()`):** al publicar o editar un anuncio, consulta precio mínimo, mediana, máximo y competidores reales en Wallapop España.
+- **🔥 Compradores calientes + ⭐ Rating en Chats + Chip `Pedir reseña`:** destaca conversaciones con intención de compra inmediata, muestra las estrellas de cada comprador y añade un toque rápido para pedir 5 estrellas post-venta.
+- **🧠 Prompts Pro de IA + Margen máx. de regateo automático:** títulos optimizados con SEO Wallapop, venta cruzada 3D natural (colores/packs) y ajuste en *Ajustes* para autorizar un descuento automático (0%, 5%, 10% o 15%).
+
 ## 2.3.0
 - **📅 Fecha de publicación, días, visitas y favoritos en cada anuncio:** ahora cada tarjeta de *Anuncios* muestra cuándo se publicó (ej. `2 dic · 20d`) junto a sus visitas (`👁️`) y favoritos (`❤️`).
 - **🚀 Nueva pestaña/filtro `🚀 Resubir (>20d)` en Anuncios:** agrupa tus anuncios activos con más de 20 días y te permite resubirlos arriba en 1 toque (**`🚀 Resubir`** o **`✨ + IA`** para refrescar título y descripción antes de publicar).
