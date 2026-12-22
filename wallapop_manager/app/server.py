@@ -957,7 +957,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.1.0",
+            "version": "2.1.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1249,6 +1249,7 @@ async def api_inbox(request: Request) -> JSONResponse:
                             "from_self": from_self,
                             "timestamp": last.get("timestamp", 0),
                             "type": last.get("type", "text"),
+                            "status": str(last.get("status") or last.get("state") or "").lower(),
                         },
                     }
                 )
@@ -1294,6 +1295,7 @@ async def api_conversation(request: Request) -> JSONResponse:
                         "from_self": bool(m.get("from_self", False)),
                         "timestamp": m.get("timestamp", 0),
                         "type": m.get("type", "text"),
+                        "status": str(m.get("status") or m.get("state") or "").lower(),
                         "offer_id": offer_id,
                     }
                 )
@@ -1742,21 +1744,33 @@ async def api_orders_3d_list(request: Request) -> JSONResponse:
 
 async def api_expense_save(request: Request) -> JSONResponse:
     body = await request.json()
+    exp_id = request.path_params.get("exp_id")
     title = str(body.get("title") or "").strip()
     if not title:
         return JSONResponse({"ok": False, "error": "Describe el gasto (ej. Bobina PLA negro 1kg)."}, status_code=400)
 
     def _run():
         data = _load_orders_3d()
+        now_ms = int(time.time() * 1000)
         exp = {
-            "id": secrets.token_hex(6),
+            "id": exp_id or secrets.token_hex(6),
             "title": title,
-            "amount": max(0.0, float(body.get("amount") or 0)),
+            "amount": round(max(0.0, float(body.get("amount") or 0)), 2),
             "grams": max(0.0, float(body.get("grams") or 0)),
             "notes": str(body.get("notes") or "").strip(),
-            "created_at": int(time.time() * 1000),
+            "updated_at": now_ms,
         }
-        data.setdefault("expenses", []).append(exp)
+        expenses = data.setdefault("expenses", [])
+        found = False
+        for i, existing in enumerate(expenses):
+            if existing.get("id") == exp["id"]:
+                exp["created_at"] = existing.get("created_at", now_ms)
+                expenses[i] = exp
+                found = True
+                break
+        if not found:
+            exp["created_at"] = now_ms
+            expenses.append(exp)
         _save_orders_3d(data)
         return {"ok": True, "expense": exp}
 
@@ -2231,6 +2245,7 @@ routes = [
     Route("/api/orders3d/{order_id}", api_orders_3d_save, methods=["PUT"]),
     Route("/api/orders3d/{order_id}", api_orders_3d_delete, methods=["DELETE"]),
     Route("/api/expenses", api_expense_save, methods=["POST"]),
+    Route("/api/expenses/{exp_id}", api_expense_save, methods=["PUT"]),
     Route("/api/expenses/{exp_id}", api_expense_delete, methods=["DELETE"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),

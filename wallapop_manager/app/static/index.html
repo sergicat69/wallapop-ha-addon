@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.1.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.1.1" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,12 +34,12 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.1</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.1.1</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <span id="auto-pill" class="mini-pill auto-pill hidden">🤖 Auto</span>
+        <button id="auto-pill" type="button" class="mini-pill auto-toggle hidden" title="Toca para activar o desactivar respuestas automáticas">🤖 Auto</button>
         <button id="ai-pill" type="button" class="mini-pill ai-toggle hidden" title="Toca para activar o desactivar la IA">✨ IA ON</button>
         <button id="btn-refresh" class="icon-btn" title="Actualizar" aria-label="Actualizar">↻</button>
       </div>
@@ -160,7 +160,7 @@
           <div class="row-2">
             <label class="field">
               <span>Precio (€)</span>
-              <input id="pub-price" type="number" step="0.5" min="0" placeholder="25" required />
+              <input id="pub-price" type="number" step="0.01" min="0" placeholder="25" required />
             </label>
             <label class="field">
               <span>Estado</span>
@@ -446,7 +446,7 @@
         </label>
         <label class="field">
           <span>Precio (€)</span>
-          <input id="edit-price" type="number" step="0.5" min="0" required />
+          <input id="edit-price" type="number" step="0.01" min="0" required />
         </label>
         <label class="field">
           <span>Descripción</span>
@@ -492,7 +492,7 @@
           </label>
           <label class="field">
             <span>Precio venta (€)</span>
-            <input id="ord-price" type="number" step="0.5" min="0" placeholder="15" required />
+            <input id="ord-price" type="number" step="0.01" min="0" placeholder="15" required />
           </label>
         </div>
         <div id="ord-3d-fields" class="row-2">
@@ -512,7 +512,7 @@
           </label>
           <label class="field">
             <span id="ord-extra-label">Embalaje / extras (€)</span>
-            <input id="ord-extra" type="number" step="0.1" min="0" value="0.5" />
+            <input id="ord-extra" type="number" step="0.01" min="0" value="0.5" />
           </label>
         </div>
         <div class="row-2">
@@ -558,7 +558,7 @@
       <form id="rates-form" class="form-stack">
         <label class="field">
           <span>Filamento (€ / kg)</span>
-          <input id="rate-filament" type="number" step="0.5" min="0" required />
+          <input id="rate-filament" type="number" step="0.01" min="0" required />
         </label>
         <label class="field">
           <span>Luz / electricidad (€ / hora de impresión)</span>
@@ -574,7 +574,7 @@
         </label>
         <label class="field">
           <span>Embalaje por defecto (€ / pedido)</span>
-          <input id="rate-pack" type="number" step="0.1" min="0" required />
+          <input id="rate-pack" type="number" step="0.01" min="0" required />
         </label>
         <button type="submit" class="btn btn-primary btn-full">Guardar tarifas</button>
       </form>
@@ -636,12 +636,13 @@
     <div class="modal-header">
       <button id="expense-back" class="icon-btn">←</button>
       <div class="modal-title-wrap">
-        <div class="modal-title">🧵 Nuevo gasto (filamento / material)</div>
+        <div id="expense-modal-title" class="modal-title">🧵 Nuevo gasto (filamento / material)</div>
         <div class="modal-subtitle">Se resta del beneficio neto en el dashboard</div>
       </div>
     </div>
     <div class="modal-body">
       <form id="expense-form" class="form-stack">
+        <input type="hidden" id="exp-id" />
         <label class="field">
           <span>Concepto</span>
           <input id="exp-title" type="text" placeholder="Ej. Bobina PLA negro mate 1 kg" required />
@@ -649,18 +650,19 @@
         <div class="row-2">
           <label class="field">
             <span>Importe (€)</span>
-            <input id="exp-amount" type="number" step="0.1" min="0" placeholder="14.90" required />
+            <input id="exp-amount" type="number" step="0.01" min="0" inputmode="decimal" placeholder="10.77" required />
           </label>
           <label class="field">
             <span>Gramos (opcional)</span>
-            <input id="exp-grams" type="number" step="50" min="0" placeholder="1000" />
+            <input id="exp-grams" type="number" step="1" min="0" placeholder="1000" />
           </label>
         </div>
         <label class="field">
           <span>Notas (marca, proveedor...)</span>
           <textarea id="exp-notes" rows="2" placeholder="Ej. Bambu Lab / Sunlu Amazon..."></textarea>
         </label>
-        <button type="submit" class="btn btn-danger btn-full">Guardar gasto</button>
+        <button type="submit" class="btn btn-primary btn-full">Guardar gasto</button>
+        <button id="btn-exp-delete" type="button" class="btn btn-danger btn-full hidden">Borrar gasto</button>
       </form>
     </div>
   </div>
@@ -679,6 +681,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.1.0"></script>
+  <script src="./static/app.js?v=2.1.1"></script>
 </body>
 </html>

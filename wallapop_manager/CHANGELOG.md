@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2.1.1
+- **✏️ Editar gastos:** toca cualquier gasto/bobina en el Dashboard para modificar su concepto, importe, gramos o notas.
+- **💶 Importes exactos con céntimos (`0,01 €`):** ya puedes introducir cualquier importe exacto (como `10,77 €`) en gastos, pedidos, anuncios y tarifas.
+- **🤖 Botón `Auto ON / OFF` interactivo en la cabecera:** activa o desactiva las respuestas automáticas del Auto-piloto con un solo toque.
+- **✓ / ✓✓ Estado de lectura en chats:** muestra si tus mensajes han sido enviados (`✓`), entregados (`✓✓`) o leídos (`✓✓` azul) tanto dentro del chat como en la lista de conversaciones.
+
 ## 2.1.0
 - **🌐 Beneficios de Página Web y 🧵 Gastos de filamento en el Dashboard:** apunta ingresos de tu web aparte de los pedidos 3D y registra compras de bobinas/material para ver tu beneficio neto real (**Ingresos 3D + Web − Gastos**).
 - **✅ Chats leídos sincronizados de verdad:** al abrir o responder un chat desaparece el contador de no leídos de forma persistente (sin volver a salir sin leer).

@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.1.0";
+const CLIENT_VERSION = "2.1.1";
 
 const state = {
   orders3d: [],
@@ -178,6 +178,35 @@ function renderAiPill() {
   pill.textContent = state.aiEnabled ? "✨ IA ON" : "IA OFF";
 }
 
+function renderAutoPill() {
+  const pill = $("#auto-pill");
+  if (!state.aiConfigured) {
+    pill.classList.add("hidden");
+    return;
+  }
+  pill.classList.remove("hidden");
+  pill.classList.toggle("auto-on", state.autoReplyEnabled);
+  pill.classList.toggle("auto-off", !state.autoReplyEnabled);
+  pill.textContent = state.autoReplyEnabled ? "🤖 Auto ON" : "Auto OFF";
+}
+
+$("#auto-pill").addEventListener("click", async () => {
+  if (!state.aiConfigured) return;
+  const next = !state.autoReplyEnabled;
+  const data = await api("settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ auto_reply_enabled: next }),
+  });
+  if (data.ok) {
+    state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
+    renderAutoPill();
+    const chk = $("#set-auto-reply");
+    if (chk) chk.checked = state.autoReplyEnabled;
+    showToast(state.autoReplyEnabled ? "Auto-piloto activado 🤖" : "Auto-piloto desactivado");
+  }
+});
+
 $("#ai-pill").addEventListener("click", async () => {
   if (!state.aiConfigured) return;
   const next = !state.aiEnabled;
@@ -190,7 +219,7 @@ $("#ai-pill").addEventListener("click", async () => {
     state.aiEnabled = Boolean(data.ai_enabled);
     state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
     renderAiPill();
-    $("#auto-pill").classList.toggle("hidden", !state.autoReplyEnabled);
+    renderAutoPill();
     showToast(state.aiEnabled ? "IA activada ✨" : "IA desactivada");
   }
 });
@@ -205,7 +234,7 @@ async function loadStatus() {
   state.aiEnabled = Boolean(data.ai_enabled);
   state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
   renderAiPill();
-  $("#auto-pill").classList.toggle("hidden", !state.autoReplyEnabled);
+  renderAutoPill();
   $("#btn-logout-wp").classList.toggle("hidden", !data.logged_in);
 
   if (data.logged_in && data.verified) {
@@ -460,6 +489,22 @@ async function loadInbox() {
   renderInbox();
 }
 
+function renderMsgTick(status) {
+  const st = String(status || "").toLowerCase();
+  if (st === "read" || st === "seen") {
+    return `<span class="msg-tick read" title="Leído">✓✓</span>`;
+  }
+  if (st === "received" || st === "delivered") {
+    return `<span class="msg-tick" title="Entregado">✓✓</span>`;
+  }
+  return `<span class="msg-tick" title="Enviado">✓</span>`;
+}
+
+function formatMsgHour(ts) {
+  if (!ts) return "";
+  return new Date(ts).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+}
+
 function renderInbox() {
   const q = ($("#chat-search").value || "").toLowerCase().trim();
   const list = $("#chats-list");
@@ -495,7 +540,7 @@ function renderInbox() {
             <span class="chat-time">${formatTime(c.last_message.timestamp)}</span>
           </div>
           <div class="chat-item-title">${escapeHtml(c.item.title)} · ${c.item.price ?? ""}€</div>
-          <div class="chat-last">${c.last_message.from_self ? "Tú: " : ""}${escapeHtml(c.last_message.text)}</div>
+          <div class="chat-last">${c.last_message.from_self ? `${renderMsgTick(c.last_message.status)} Tú: ` : ""}${escapeHtml(c.last_message.text)}</div>
         </div>
         ${state.chatFilter === "cold" ? `<button type="button" class="btn-dismiss-cold" data-dismiss-cold="${escapeHtml(c.id)}" title="Quitar de fríos">✕ Quitar</button>` : ""}
         ${c.unread > 0 ? `<span class="unread-dot">${c.unread}</span>` : ""}
@@ -593,7 +638,10 @@ function renderMessages() {
              <button type="button" class="btn btn-danger" data-offer-decline="${escapeHtml(m.offer_id)}">❌ Rechazar</button>
            </div>`
         : "";
-      return `<div class="bubble ${cls}">${escapeHtml(m.text)}${offerBtns}</div>`;
+      const metaHtml = m.type === "text"
+        ? `<div class="bubble-meta"><span>${formatMsgHour(m.timestamp)}</span>${m.from_self ? renderMsgTick(m.status) : ""}</div>`
+        : "";
+      return `<div class="bubble ${cls}">${escapeHtml(m.text)}${offerBtns}${metaHtml}</div>`;
     })
     .join("");
   $$("[data-offer-accept]").forEach((b) =>
@@ -740,6 +788,7 @@ $("#reply-form").addEventListener("submit", async (e) => {
         text,
         from_self: true,
         type: "text",
+        status: "sent",
         timestamp: Date.now(),
       });
       state.activeConv.unread = 0;
@@ -747,6 +796,7 @@ $("#reply-form").addEventListener("submit", async (e) => {
         ...state.activeConv.last_message,
         text,
         from_self: true,
+        status: "sent",
         timestamp: Date.now(),
       };
       recalcUnreadBadge();
@@ -1439,7 +1489,7 @@ async function loadOrders3D() {
 function renderExpenseCard(e) {
   const dateStr = e.created_at ? formatTime(e.created_at) : "";
   return `
-    <div class="order-card expense-card">
+    <div class="order-card expense-card" data-exp-id="${escapeHtml(e.id)}">
       <div class="order-top">
         <span class="order-title">🧵 ${escapeHtml(e.title)}</span>
         <span class="order-profit neg">-${fmtEur(e.amount)}</span>
@@ -1531,6 +1581,9 @@ function renderOrders3D() {
 }
 
 function bindExpenseDeleteButtons() {
+  $$(".expense-card[data-exp-id]").forEach((card) =>
+    card.addEventListener("click", () => openExpenseModal(card.dataset.expId))
+  );
   $$("[data-del-exp]").forEach((btn) =>
     btn.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -1615,28 +1668,48 @@ function openOrderModal(orderId = null) {
 $("#btn-new-order").addEventListener("click", () => openOrderModal(null));
 $("#order-back").addEventListener("click", () => closeModal("order-modal"));
 
-$("#btn-new-expense").addEventListener("click", () => {
-  $("#expense-form").reset();
+function openExpenseModal(expId = null) {
+  const existing = expId ? state.expenses.find((x) => x.id === expId) : null;
+  $("#expense-modal-title").textContent = existing ? "🧵 Editar gasto" : "🧵 Nuevo gasto (filamento / material)";
+  $("#exp-id").value = existing ? existing.id : "";
+  $("#exp-title").value = existing ? existing.title : "";
+  $("#exp-amount").value = existing ? existing.amount : "";
+  $("#exp-grams").value = existing ? (existing.grams || "") : "";
+  $("#exp-notes").value = existing ? (existing.notes || "") : "";
+  $("#btn-exp-delete").classList.toggle("hidden", !existing);
   openModal("expense-modal");
-});
+}
+
+$("#btn-new-expense").addEventListener("click", () => openExpenseModal(null));
 $("#expense-back").addEventListener("click", () => closeModal("expense-modal"));
+
+$("#btn-exp-delete").addEventListener("click", async () => {
+  const id = $("#exp-id").value.trim();
+  if (!id || !confirm("¿Borrar este gasto?")) return;
+  await api(`expenses/${encodeURIComponent(id)}`, { method: "DELETE" });
+  closeModal("expense-modal");
+  showToast("Gasto borrado");
+  loadOrders3D();
+});
 
 $("#expense-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const id = $("#exp-id").value.trim();
   const payload = {
     title: $("#exp-title").value.trim(),
     amount: Number($("#exp-amount").value || 0),
     grams: Number($("#exp-grams").value || 0),
     notes: $("#exp-notes").value.trim(),
   };
-  const data = await api("expenses", {
-    method: "POST",
+  const path = id ? `expenses/${encodeURIComponent(id)}` : "expenses";
+  const data = await api(path, {
+    method: id ? "PUT" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (data.ok) {
     closeModal("expense-modal");
-    showToast("Gasto registrado ✓");
+    showToast(id ? "Gasto actualizado ✓" : "Gasto registrado ✓");
     loadOrders3D();
   } else {
     showToast(data.error || "Error guardando gasto");
