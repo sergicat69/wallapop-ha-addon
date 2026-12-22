@@ -724,10 +724,27 @@ def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) ->
 
 
 _GEMINI_IMAGE_MODELS = [
-    "gemini-2.5-flash-image",
     "gemini-3.1-flash-image-preview",
-    "gemini-2.0-flash-exp-image-generation",
+    "gemini-2.5-flash-image",
+    "gemini-3-pro-image-preview",
 ]
+
+
+def _discover_gemini_image_models_sync(key: str) -> list[str]:
+    out = list(_GEMINI_IMAGE_MODELS)
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={key}"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            for m in data.get("models") or []:
+                name = str(m.get("name") or "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" in methods and "image" in name.lower() and name not in out:
+                    out.append(name)
+    except Exception:
+        pass
+    return out
 
 _NANO_BANANA_PROMPTS = {
     "studio": (
@@ -770,8 +787,10 @@ def _call_gemini_image_sync(raw_bytes: bytes, mime: str, style: str) -> tuple[di
         }
     ).encode("utf-8")
 
-    last_err: tuple[dict[str, Any], int] = ({"ok": False, "error": "No se pudo generar la imagen con Nano Banana."}, 502)
-    for model in _GEMINI_IMAGE_MODELS:
+    models_to_try = _discover_gemini_image_models_sync(key)
+    saw_quota_429 = False
+    tried_errors: list[str] = []
+    for model in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
         try:
@@ -788,29 +807,25 @@ def _call_gemini_image_sync(raw_bytes: bytes, mime: str, style: str) -> tuple[di
                             "mime_type": out_mime,
                             "model": model,
                         }, 200
-                last_err = ({"ok": False, "error": f"Nano Banana ({model}) no devolvió imagen. Prueba otro estilo."}, 502)
+                tried_errors.append(f"{model}: sin imagen")
         except urllib.error.HTTPError as he:
-            detail = ""
-            try:
-                detail = he.read().decode("utf-8", "replace")[:220]
-            except Exception:
-                pass
             if he.code == 429:
-                last_err = (
-                    {
-                        "ok": False,
-                        "error": "Cuota de imágenes agotada en tu clave de Google AI Studio (HTTP 429). Activa facturación o espera al reinicio diario.",
-                    },
-                    429,
-                )
+                saw_quota_429 = True
+                tried_errors.append(f"{model}: 429 cuota")
                 continue
-            last_err = ({"ok": False, "error": f"Error Nano Banana ({model}, HTTP {he.code}): {detail or he.reason}"}, 502)
+            tried_errors.append(f"{model}: HTTP {he.code}")
             if he.code in (400, 404, 500, 502, 503, 504):
                 continue
-            return last_err
+            return {"ok": False, "error": f"Error Nano Banana ({model}, HTTP {he.code})"}, 502
         except Exception as exc:
             return {"ok": False, "error": f"Error Nano Banana: {exc}"}, 500
-    return last_err
+
+    if saw_quota_429:
+        return {
+            "ok": False,
+            "error": "Nano Banana necesita cuota de imágenes activa en tu clave de Google AI Studio (la capa gratuita tiene cuota 0 para imágenes). Activa facturación en aistudio.google.com para desbloquearlo.",
+        }, 429
+    return {"ok": False, "error": f"No hay modelo Nano Banana disponible ({', '.join(tried_errors[:4])})."}, 502
 
 
 # --- Home Assistant Notification helper + Background Unread Watcher ---
@@ -1545,7 +1560,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.5.1",
+            "version": "2.5.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),

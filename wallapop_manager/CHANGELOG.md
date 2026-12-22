@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.5.2
+- **🍌 Autodescubrimiento de modelos Nano Banana y aviso claro de cuota:** detecta automáticamente los modelos de imagen activos en tu cuenta de Google AI Studio y muestra un aviso claro si tu clave gratuita tiene cuota 0 para generación de imágenes.
+
 ## 2.5.1
 - **📸 Fotos y 🍌 Nano Banana también en anuncios ya creados:** al abrir cualquier anuncio en *Editar anuncio* ahora ves todas sus fotos actuales, puedes **añadir fotos nuevas**, **cambiar la portada** con un toque, **quitar fotos** y generar fotos pro con **Nano Banana** (**Estudio**, **Ambiente**, **Mejorar luz**) que se suben directamente a tu anuncio en Wallapop como portada.
 
