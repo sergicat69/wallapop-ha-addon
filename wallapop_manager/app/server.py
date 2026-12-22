@@ -397,6 +397,14 @@ def _json_from_resp(resp: Any) -> dict[str, Any]:
                 detail = "; ".join(str(e) for e in data["errors"][:3])
             if not detail and data:
                 detail = str(data)[:180]
+        elif isinstance(data, list) and data:
+            parts = []
+            for e in data[:3]:
+                if isinstance(e, dict):
+                    parts.append(str(e.get("message") or e.get("error_message") or e.get("error_code") or e))
+                else:
+                    parts.append(str(e))
+            detail = "; ".join(parts)[:180]
         elif data:
             detail = str(data)[:180]
         err = f"Error de Wallapop (HTTP {status})" + (f": {detail}" if detail else "")
@@ -404,6 +412,114 @@ def _json_from_resp(resp: Any) -> dict[str, Any]:
     if not ok:
         res["error"] = err
     return res
+
+
+def _edit_item_safe_sync(
+    client: Wallapop,
+    item_id: str,
+    title: str | None = None,
+    description: str | None = None,
+    price: float | None = None,
+    condition: str | None = None,
+) -> Any:
+    """Edit a Wallapop listing safely without sending unsupported empty brand/model/color attributes."""
+    current = client._authed("GET", f"/items/{item_id}")
+    if not current.ok:
+        return current
+    raw = current.data if isinstance(current.data, dict) else {}
+
+    def _txt(v: Any) -> str:
+        if isinstance(v, dict):
+            return str(v.get("original") or v.get("value") or "")
+        return str(v or "")
+
+    type_attrs = raw.get("type_attributes") if isinstance(raw.get("type_attributes"), dict) else {}
+
+    def _attr(key: str) -> str:
+        top = _txt(raw.get(key))
+        if top:
+            return top
+        node = type_attrs.get(key)
+        if isinstance(node, dict):
+            return str(node.get("value") or "")
+        return _txt(node)
+
+    price_raw = raw.get("price") or {}
+    if isinstance(price_raw, dict) and "cash" in price_raw:
+        price_raw = price_raw.get("cash") or {}
+    cur_amount = price_raw.get("amount") if isinstance(price_raw, dict) else None
+    final_price_f = round(float(price if price is not None else (cur_amount or 0)), 2)
+    final_price: int | float = int(final_price_f) if final_price_f == int(final_price_f) else final_price_f
+
+    leaf = _txt(raw.get("category_leaf_id"))
+    if not leaf:
+        taxonomy = raw.get("taxonomy")
+        if isinstance(taxonomy, list) and taxonomy and isinstance(taxonomy[-1], dict):
+            leaf = str(taxonomy[-1].get("id") or "")
+
+    cond = str(condition).strip() if condition else _attr("condition")
+    shipping = raw.get("shipping") if isinstance(raw.get("shipping"), dict) else {}
+    allowed_by_user = bool(shipping.get("user_allows_shipping", shipping.get("allowed_by_user", False)))
+
+    weight_raw = shipping.get("max_weight_kg")
+    if weight_raw is None:
+        up = type_attrs.get("up_to_kg")
+        weight_raw = up.get("value") if isinstance(up, dict) else up
+    weight_int: int | None = None
+    if weight_raw is not None:
+        try:
+            weight_int = max(1, int(round(float(weight_raw))))
+        except Exception:
+            weight_int = 1
+
+    cost_cfg = None
+    if allowed_by_user:
+        cost_cfg = shipping.get("cost_configuration_id") or client._cost_configuration_id()
+
+    loc = raw.get("location") if isinstance(raw.get("location"), dict) else {}
+    latitude = loc.get("latitude", loc.get("lat"))
+    longitude = loc.get("longitude", loc.get("lon"))
+    approximated = bool(loc.get("approximated", False))
+
+    attributes: dict[str, Any] = {
+        "title": (str(title).strip() if title is not None else _txt(raw.get("title")))[:50],
+        "description": (str(description).strip() if description is not None else _txt(raw.get("description")))[:640],
+        "condition": cond or "good",
+        "price_amount": final_price,
+    }
+    # Only include optional attributes if the listing actually has them (empty values cause 400 INVALID_ATTRIBUTE)
+    for opt_k in ("brand", "model", "color"):
+        val = _attr(opt_k).strip()
+        if val:
+            attributes[opt_k] = val
+
+    images = raw.get("images") or []
+    pictures = [{"id": img["id"], "order": i} for i, img in enumerate(images) if isinstance(img, dict) and img.get("id")]
+
+    delivery: dict[str, Any] = {"allowed_by_user": allowed_by_user}
+    if allowed_by_user:
+        delivery["max_weight_kg"] = weight_int or 1
+        if cost_cfg:
+            delivery["cost_configuration_id"] = cost_cfg
+
+    payload = {
+        "attributes": attributes,
+        "category_leaf_id": leaf or "10088",
+        "apply_discount": False,
+        "location": {
+            "latitude": latitude,
+            "longitude": longitude,
+            "approximated": approximated,
+        },
+        "delivery": delivery,
+        "pictures": pictures,
+    }
+    headers = {
+        "Accept": "application/vnd.upload-v2+json",
+        "Content-Type": "application/json",
+        "X-AppVersion": "826800",
+    }
+    return client._authed("PUT", f"/items/{item_id}", body=payload, extra_headers=headers)
 
 
 _ITEM_METRICS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -1246,7 +1362,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.4.1",
+            "version": "2.4.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2530,7 +2646,7 @@ async def api_edit_item(request: Request) -> JSONResponse:
                 kwargs["price"] = float(body["price"])
             if body.get("condition"):
                 kwargs["condition"] = str(body["condition"])
-            resp = client.edit_item(item_id, **kwargs)
+            resp = _edit_item_safe_sync(client, item_id, **kwargs)
             if resp.ok:
                 _ITEM_METRICS_CACHE.pop(item_id, None)
             return _json_from_resp(resp), (200 if resp.ok else 400)
@@ -2728,7 +2844,7 @@ async def api_drop_price(request: Request) -> JSONResponse:
                 it = client.item(item_id, authed=True)
                 cur = float(getattr(it, "price", 0) or 0)
                 new_price = max(1.0, round(cur - delta, 2))
-            resp = client.edit_item(item_id, price=new_price)
+            resp = _edit_item_safe_sync(client, item_id, price=new_price)
             if resp.ok:
                 _ITEM_METRICS_CACHE.pop(item_id, None)
                 return {"ok": True, "new_price": new_price, "message": f"Precio bajado a {new_price:.2f} € (Wallapop avisará a favoritos ❤️)"}, 200

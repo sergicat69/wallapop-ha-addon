@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.4.2
+- **✅ Fix definitivo `Error de Wallapop (HTTP 400)` al editar anuncios o bajar precio:** ahora al guardar un anuncio solo se envían los atributos opcionales (`brand`, `model`, `color`) cuando el anuncio realmente los tiene, evitando el rechazo `INVALID_ATTRIBUTE` de Wallapop en categorías como *Moda y accesorios* o *Hogar*.
+
 ## 2.4.1
 - **👁️❤️ Visitas, favoritos y fechas reales en Anuncios:** ahora se consultan en paralelo las métricas reales de cada anuncio (`counters` y `modified_date` de Wallapop) con caché de 10 minutos, activando de verdad el diagnóstico (`🩺 Diagnóstico`), el filtro `🚀 Resubir (>20d)` y la auto-resubida diaria.
 - **✅ Fix `Error de Wallapop (HTTP 400)` al guardar anuncios:** se respeta el límite de **640 caracteres** de descripción (y 50 en título) en la UI, backend y prompts de IA, y ahora se muestra el mensaje exacto de Wallapop si algún campo falla.
