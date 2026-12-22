@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.0.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.1.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,23 +34,23 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.0</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.1</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
       <div class="topbar-actions">
         <span id="auto-pill" class="mini-pill auto-pill hidden">🤖 Auto</span>
-        <span id="ai-pill" class="mini-pill hidden">✨ IA</span>
+        <button id="ai-pill" type="button" class="mini-pill ai-toggle hidden" title="Toca para activar o desactivar la IA">✨ IA ON</button>
         <button id="btn-refresh" class="icon-btn" title="Actualizar" aria-label="Actualizar">↻</button>
       </div>
     </header>
 
     <main class="content">
-      <!-- TAB: DASHBOARD 3D (INICIAL) -->
+      <!-- TAB: DASHBOARD 3D + WEB (INICIAL) -->
       <section id="tab-dashboard" class="tab-panel active">
         <div class="dash-hero">
           <div class="dash-hero-top">
-            <span class="muted small">Beneficio de entregados</span>
+            <span class="muted small">Beneficio neto (3D + Web − Gastos)</span>
             <div class="dash-hero-btns">
               <button id="btn-open-quote" type="button" class="rates-pill quote-pill">🧮 Presupuesto</button>
               <button id="btn-open-rates" type="button" class="rates-pill">Tarifas</button>
@@ -61,10 +61,12 @@
             <div>
               <span class="muted small">Ingresos</span>
               <strong id="dash-revenue">0,00 €</strong>
+              <span id="dash-rev-split" class="dash-sub">3D: 0€ · Web: 0€</span>
             </div>
             <div>
-              <span class="muted small">Costes</span>
+              <span class="muted small">Gastos</span>
               <strong id="dash-costs">0,00 €</strong>
+              <span id="dash-cost-split" class="dash-sub">Ped: 0€ · Fil: 0€</span>
             </div>
             <div>
               <span class="muted small">Sin cobrar</span>
@@ -75,6 +77,9 @@
 
         <div class="filter-pills dash-pills" id="orders-filters">
           <button class="pill active" data-filter="all">Todos</button>
+          <button class="pill" data-filter="3d">🖨️ 3D</button>
+          <button class="pill" data-filter="web">🌐 Web</button>
+          <button class="pill" data-filter="expenses">🧵 Gastos</button>
           <button class="pill" data-filter="in_progress">En curso</button>
           <button class="pill" data-filter="delivered">Entregados</button>
           <button class="pill" data-filter="unpaid">Sin cobrar</button>
@@ -83,8 +88,9 @@
 
         <div id="orders-list" class="list"></div>
 
-        <div class="dash-cta-wrap">
-          <button id="btn-new-order" type="button" class="btn btn-orange btn-full">+ Nuevo pedido</button>
+        <div class="dash-cta-wrap row-2">
+          <button id="btn-new-order" type="button" class="btn btn-orange">+ Pedido / Web</button>
+          <button id="btn-new-expense" type="button" class="btn btn-expense">🧵 + Gasto</button>
         </div>
       </section>
 
@@ -275,35 +281,34 @@
             <button id="btn-test-weekly" type="button" class="btn btn-secondary">📊 Probar resumen</button>
           </div>
 
-          <div id="ha-notify-box" class="form-stack hidden">
-            <div class="divider"></div>
-            <h3>🔔 Avisos push en Home Assistant</h3>
-            <label class="field">
-              <span>Dispositivo móvil a notificar</span>
-              <select id="set-notify-service">
-                <option value="">Desactivado</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Comprobar mensajes nuevos cada</span>
-              <select id="set-poll-mins">
-                <option value="0">Automático (2 min)</option>
-                <option value="1">1 minuto</option>
-                <option value="2">2 minutos</option>
-                <option value="5">5 minutos</option>
-                <option value="10">10 minutos</option>
-                <option value="15">15 minutos</option>
-                <option value="30">30 minutos</option>
-              </select>
-            </label>
-            <button id="btn-test-notify" type="button" class="btn btn-secondary btn-full">Probar aviso en mi móvil (HA)</button>
+          <div class="divider"></div>
+          <label class="field">
+            <span>Comprobar mensajes nuevos cada</span>
+            <select id="set-poll-mins">
+              <option value="0">Automático (2 min)</option>
+              <option value="1">1 minuto</option>
+              <option value="2">2 minutos</option>
+              <option value="5">5 minutos</option>
+              <option value="10">10 minutos</option>
+              <option value="15">15 minutos</option>
+              <option value="30">30 minutos</option>
+            </select>
+          </label>
 
+          <div id="ha-alexa-box" class="form-stack hidden">
             <div class="divider"></div>
             <h3>🗣️ Avisos por voz en Alexa</h3>
             <label class="field">
               <span>Altavoz Alexa Echo</span>
               <select id="set-alexa-service">
                 <option value="">Desactivado</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Cuándo avisa Alexa</span>
+              <select id="set-alexa-mode">
+                <option value="sales_only">Solo cuando haya una venta (recomendado)</option>
+                <option value="all">Ventas y mensajes nuevos</option>
               </select>
             </label>
             <div class="row-2">
@@ -470,8 +475,15 @@
       <form id="order-form" class="form-stack">
         <input type="hidden" id="ord-id" />
         <label class="field">
-          <span>Producto / encargo 3D</span>
-          <input id="ord-title" type="text" placeholder="Ej. Hacha miniatura para vitrina" required />
+          <span>Tipo de ingreso</span>
+          <select id="ord-category">
+            <option value="3d">🖨️ Pedido impresión 3D</option>
+            <option value="web">🌐 Página Web / Servicio</option>
+          </select>
+        </label>
+        <label class="field">
+          <span id="ord-title-label">Producto / encargo 3D</span>
+          <input id="ord-title" type="text" placeholder="Ej. Hacha miniatura o Web empresa" required />
         </label>
         <div class="row-2">
           <label class="field">
@@ -483,7 +495,7 @@
             <input id="ord-price" type="number" step="0.5" min="0" placeholder="15" required />
           </label>
         </div>
-        <div class="row-2">
+        <div id="ord-3d-fields" class="row-2">
           <label class="field">
             <span>Filamento (gramos)</span>
             <input id="ord-grams" type="number" step="1" min="0" value="0" />
@@ -494,12 +506,12 @@
           </label>
         </div>
         <div class="row-2">
-          <label class="field">
+          <label id="ord-labor-wrap" class="field">
             <span>Tu tiempo (minutos)</span>
             <input id="ord-labor" type="number" step="5" min="0" value="10" />
           </label>
           <label class="field">
-            <span>Embalaje / extras (€)</span>
+            <span id="ord-extra-label">Embalaje / extras (€)</span>
             <input id="ord-extra" type="number" step="0.1" min="0" value="0.5" />
           </label>
         </div>
@@ -619,6 +631,40 @@
     </div>
   </div>
 
+  <!-- EXPENSE / FILAMENT MODAL -->
+  <div id="expense-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="expense-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">🧵 Nuevo gasto (filamento / material)</div>
+        <div class="modal-subtitle">Se resta del beneficio neto en el dashboard</div>
+      </div>
+    </div>
+    <div class="modal-body">
+      <form id="expense-form" class="form-stack">
+        <label class="field">
+          <span>Concepto</span>
+          <input id="exp-title" type="text" placeholder="Ej. Bobina PLA negro mate 1 kg" required />
+        </label>
+        <div class="row-2">
+          <label class="field">
+            <span>Importe (€)</span>
+            <input id="exp-amount" type="number" step="0.1" min="0" placeholder="14.90" required />
+          </label>
+          <label class="field">
+            <span>Gramos (opcional)</span>
+            <input id="exp-grams" type="number" step="50" min="0" placeholder="1000" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Notas (marca, proveedor...)</span>
+          <textarea id="exp-notes" rows="2" placeholder="Ej. Bambu Lab / Sunlu Amazon..."></textarea>
+        </label>
+        <button type="submit" class="btn btn-danger btn-full">Guardar gasto</button>
+      </form>
+    </div>
+  </div>
+
   <!-- CHANGELOG / NOVEDADES MODAL -->
   <div id="changelog-modal" class="modal hidden">
     <div class="modal-header">
@@ -633,6 +679,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.0.0"></script>
+  <script src="./static/app.js?v=2.1.0"></script>
 </body>
 </html>

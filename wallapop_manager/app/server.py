@@ -45,6 +45,7 @@ WEBPUSH_PATH = DATA_DIR / "webpush.json"
 SCHEDULED_DIR = DATA_DIR / "scheduled"
 SCHEDULED_INDEX_PATH = SCHEDULED_DIR / "jobs.json"
 ORDERS_3D_PATH = DATA_DIR / "orders_3d.json"
+READ_CHATS_PATH = DATA_DIR / "read_chats.json"
 
 DEFAULT_3D_RATES = {
     "filament_eur_kg": 11.0,
@@ -96,6 +97,39 @@ def _save_settings(updates: dict[str, Any]) -> dict[str, Any]:
 
 def _gemini_key() -> str:
     return (_load_settings().get("gemini_api_key") or ENV_GEMINI_KEY or "").strip()
+
+
+def _ai_active() -> bool:
+    if not _gemini_key():
+        return False
+    return bool(_load_settings().get("ai_active", True))
+
+
+def _alexa_mode() -> str:
+    mode = str(_load_settings().get("alexa_mode") or "sales_only").strip()
+    return mode if mode in ("sales_only", "all") else "sales_only"
+
+
+def _load_read_chats() -> dict[str, str]:
+    try:
+        if READ_CHATS_PATH.exists():
+            return json.loads(READ_CHATS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def _mark_chat_read(conv_id: str, last_msg_id: str) -> None:
+    if not conv_id:
+        return
+    data = _load_read_chats()
+    data[str(conv_id)] = str(last_msg_id or "read")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    READ_CHATS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _dismissed_cold() -> list[str]:
+    return list(_load_settings().get("dismissed_cold") or [])
 
 
 def _notify_service() -> str:
@@ -216,7 +250,7 @@ def _vapid_private_b64(wp: dict[str, Any]) -> str:
     return b64
 
 
-def _send_webpush_sync(title: str, body: str) -> tuple[int, str]:
+def _send_webpush_sync(title: str, body: str, conv_id: str = "", badge_count: int | None = None) -> tuple[int, str]:
     if not _WEBPUSH_LIB_OK:
         return 0, "pywebpush no disponible"
     wp = _load_or_create_webpush()
@@ -224,7 +258,8 @@ def _send_webpush_sync(title: str, body: str) -> tuple[int, str]:
     priv_b64 = _vapid_private_b64(wp)
     if not subs or not priv_b64:
         return 0, "No hay ningún móvil suscrito todavía."
-    payload = json.dumps({"title": title, "body": body, "url": "./"})
+    url = f"./?conv={conv_id}" if conv_id else "./"
+    payload = json.dumps({"title": title, "body": body, "url": url, "conv_id": conv_id, "badge_count": badge_count})
     sent = 0
     kept: list[dict[str, Any]] = []
     last_err = ""
@@ -284,15 +319,21 @@ def _send_alexa_tts_sync(message: str, ignore_hours: bool = False) -> tuple[bool
         return False, str(exc)
 
 
-def _notify_all_sync(title: str, message: str, alexa_text: str = "") -> None:
+def _notify_all_sync(
+    title: str,
+    message: str,
+    alexa_text: str = "",
+    conv_id: str = "",
+    is_sale: bool = False,
+    badge_count: int | None = None,
+) -> None:
     try:
-        _send_webpush_sync(title, message)
+        _send_webpush_sync(title, message, conv_id=conv_id, badge_count=badge_count)
     except Exception:
         pass
-    if _notify_service() and SUPERVISOR_TOKEN:
-        _send_ha_notification_sync(title, message)
     if alexa_text and _alexa_service() and SUPERVISOR_TOKEN:
-        _send_alexa_tts_sync(alexa_text)
+        if is_sale or _alexa_mode() == "all":
+            _send_alexa_tts_sync(alexa_text)
 
 
 # --- Auth ---
@@ -382,6 +423,11 @@ def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) ->
         return {
             "ok": False,
             "error": "Configura tu clave de Gemini en la pestaña Ajustes → Inteligencia Artificial.",
+        }, 400
+    if not _ai_active():
+        return {
+            "ok": False,
+            "error": "La IA está desactivada (pulsa el botón ✨ IA arriba para activarla).",
         }, 400
     payload: dict[str, Any] = {"contents": [{"parts": parts}]}
     if expect_json:
@@ -521,10 +567,10 @@ def _decide_auto_reply_sync(
 
 
 def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
-    auto_on = _auto_reply_enabled()
-    ha_notify_on = bool(_notify_service() and SUPERVISOR_TOKEN)
+    auto_on = _auto_reply_enabled() and _ai_active()
     webpush_subs = len((_load_or_create_webpush().get("subscriptions") or [])) if _WEBPUSH_LIB_OK else 0
-    notify_on = ha_notify_on or webpush_subs > 0
+    alexa_on = bool(_alexa_service() and SUPERVISOR_TOKEN)
+    notify_on = webpush_subs > 0 or alexa_on
     if not auto_on and not notify_on and not force_check:
         return {"ok": True, "checked": 0, "actions": []}
     info = session_info()
@@ -566,21 +612,37 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                 continue
             processed.add(mid)
 
-            # Ignore our own messages or system events
-            if last.get("from_self", False) or last.get("type", "text") != "text":
-                continue
-
+            # Detect new sales (system delivery messages)
+            msg_text = str(last.get("text") or "").strip()
+            msg_type = str(last.get("type") or "text")
             item = c.get("item") or {}
-            if not item.get("is_mine") or item.get("status") not in ("published", "reserved"):
-                continue
-
             conv_id = str(c.get("hash") or "")
             buyer = (c.get("with_user") or {}).get("name", "Comprador")
             item_title = item.get("title", "Artículo")
             item_price = (item.get("price") or {}).get("amount", "")
-            incoming_text = str(last.get("text") or "").strip()
 
-            if auto_on and _gemini_key():
+            if msg_type != "text" and ("has hecho una venta" in msg_text.lower() or "nueva venta" in msg_text.lower()):
+                if notify_on:
+                    _notify_all_sync(
+                        f"🎉 ¡Nueva venta! · {item_title}",
+                        f"{buyer} ha comprado {item_title} ({item_price} €).",
+                        alexa_text=f"Enhorabuena. Has hecho una nueva venta en Wallapop de {item_title} por {item_price} euros.",
+                        conv_id=conv_id,
+                        is_sale=True,
+                        badge_count=1,
+                    )
+                continue
+
+            # Ignore our own messages or other system events
+            if last.get("from_self", False) or msg_type != "text":
+                continue
+
+            if not item.get("is_mine") or item.get("status") not in ("published", "reserved"):
+                continue
+
+            incoming_text = msg_text
+
+            if auto_on and _ai_active():
                 item_desc = ""
                 try:
                     it_obj = client.item(str(item.get("hash") or ""), authed=False)
@@ -599,11 +661,14 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                     r = client.reply_to_conversation(conv_id, reply_text)
                     if r.ok:
                         sent_text = reply_text
+                        _mark_chat_read(conv_id, mid)
                         if notify_on:
                             _notify_all_sync(
                                 f"🤖 IA respondió a {buyer}",
                                 f"{item_title}: «{reply_text[:120]}»",
-                                alexa_text=f"Wallapop. La inteligencia artificial ha respondido a {buyer} sobre {item_title}.",
+                                alexa_text=f"Wallapop. La IA ha respondido a {buyer} sobre {item_title}.",
+                                conv_id=conv_id,
+                                is_sale=False,
                             )
                 elif decision == "check_and_confirm":
                     if uncertain_mode == "check_and_confirm" and reply_text:
@@ -615,6 +680,9 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                             f"⚠️ Pendiente de confirmar · {buyer}",
                             f"{item_title}: {summary[:140]}",
                             alexa_text=f"Atención en Wallapop. {buyer} pregunta algo sobre {item_title} que tienes que confirmar.",
+                            conv_id=conv_id,
+                            is_sale=False,
+                            badge_count=1,
                         )
                 else:
                     if notify_on:
@@ -622,6 +690,9 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                             f"💬 Wallapop (requiere tu respuesta) · {buyer}",
                             f"{item_title}: {incoming_text[:140]}",
                             alexa_text=f"Tienes un mensaje importante de {buyer} en Wallapop sobre {item_title}.",
+                            conv_id=conv_id,
+                            is_sale=False,
+                            badge_count=1,
                         )
 
                 entry = {
@@ -640,6 +711,9 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                     f"💬 Wallapop · {buyer}",
                     f"{item_title}: {incoming_text[:140]}",
                     alexa_text=f"Nuevo mensaje en Wallapop de {buyer} sobre {item_title}.",
+                    conv_id=conv_id,
+                    is_sale=False,
+                    badge_count=1,
                 )
 
         st["processed_ids"] = list(processed)
@@ -883,17 +957,17 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.0.0",
+            "version": "2.1.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
             "expiry": info.get("expiry"),
             "unread_count": unread,
             "user_hash": user_hash,
-            "ai_enabled": bool(_gemini_key()),
+            "ai_configured": bool(_gemini_key()),
+            "ai_enabled": _ai_active(),
             "auto_reply_enabled": _auto_reply_enabled(),
             "ha_notify_available": bool(SUPERVISOR_TOKEN),
-            "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
         }
 
@@ -907,16 +981,16 @@ async def api_settings_get(request: Request) -> JSONResponse:
         start_h, end_h = _alexa_hours()
         return {
             "ok": True,
-            "ai_enabled": bool(_gemini_key()),
+            "ai_configured": bool(_gemini_key()),
+            "ai_enabled": _ai_active(),
             "auto_reply_enabled": _auto_reply_enabled(),
             "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
             "seller_rules": _seller_rules(),
             "weekly_summary_enabled": _weekly_summary_enabled(),
             "auto_reply_logs": (st.get("logs") or [])[:15],
-            "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
-            "notify_services": all_svcs,
             "alexa_service": _alexa_service(),
+            "alexa_mode": _alexa_mode(),
             "alexa_start_hour": start_h,
             "alexa_end_hour": end_h,
             "alexa_services": [s for s in all_svcs if "alexa_media" in s],
@@ -932,6 +1006,8 @@ async def api_settings_save(request: Request) -> JSONResponse:
         val = str(body["gemini_api_key"] or "").strip()
         if val != "********":
             updates["gemini_api_key"] = val
+    if "ai_active" in body:
+        updates["ai_active"] = bool(body["ai_active"])
     if "auto_reply_enabled" in body:
         updates["auto_reply_enabled"] = bool(body["auto_reply_enabled"])
     if "auto_reply_uncertain_mode" in body:
@@ -944,12 +1020,14 @@ async def api_settings_save(request: Request) -> JSONResponse:
         updates["weekly_summary_enabled"] = bool(body["weekly_summary_enabled"])
     if "alexa_service" in body:
         updates["alexa_service"] = str(body["alexa_service"] or "").strip()
+    if "alexa_mode" in body:
+        am = str(body["alexa_mode"] or "sales_only").strip()
+        if am in ("sales_only", "all"):
+            updates["alexa_mode"] = am
     if "alexa_start_hour" in body:
         updates["alexa_start_hour"] = max(0, min(23, int(body["alexa_start_hour"] or 9)))
     if "alexa_end_hour" in body:
         updates["alexa_end_hour"] = max(0, min(23, int(body["alexa_end_hour"] or 21)))
-    if "notify_service" in body:
-        updates["notify_service"] = str(body["notify_service"] or "").strip()
     if "poll_interval_minutes" in body:
         try:
             updates["poll_interval_minutes"] = max(0, min(120, int(body["poll_interval_minutes"] or 0)))
@@ -960,9 +1038,9 @@ async def api_settings_save(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "ok": True,
-            "ai_enabled": bool(_gemini_key()),
+            "ai_configured": bool(_gemini_key()),
+            "ai_enabled": _ai_active(),
             "auto_reply_enabled": _auto_reply_enabled(),
-            "notify_service": _notify_service(),
             "poll_interval_minutes": _poll_minutes(),
         }
     )
@@ -1127,17 +1205,30 @@ async def api_inbox(request: Request) -> JSONResponse:
             if not resp.ok or not isinstance(resp.data, dict):
                 return {"ok": False, "error": resp.error_reason or f"Wallapop devolvió HTTP {resp.status}"}, 400
             data = resp.data
+            read_map = _load_read_chats()
+            dismissed = set(_dismissed_cold())
             convs = []
+            unread_total = 0
             for c in data.get("conversations", []):
                 msgs = (c.get("messages") or {}).get("messages") or []
                 last = msgs[0] if msgs else {}
                 item = c.get("item") or {}
                 user = c.get("with_user") or {}
                 price = item.get("price") or {}
+                cid = str(c.get("hash") or "")
+                last_id = str(last.get("id") or "")
+                from_self = bool(last.get("from_self", False))
+                raw_unread = int(c.get("unread_messages", 0) or 0)
+                if from_self or (last_id and read_map.get(cid) == last_id) or read_map.get(cid) == "self_replied":
+                    eff_unread = 0
+                else:
+                    eff_unread = raw_unread
+                unread_total += eff_unread
                 convs.append(
                     {
-                        "id": c.get("hash"),
-                        "unread": c.get("unread_messages", 0),
+                        "id": cid,
+                        "unread": eff_unread,
+                        "dismissed_cold": cid in dismissed,
                         "with_user": {
                             "name": user.get("name", "Usuario"),
                             "image_url": user.get("image_url", ""),
@@ -1153,8 +1244,9 @@ async def api_inbox(request: Request) -> JSONResponse:
                             "is_mine": item.get("is_mine", False),
                         },
                         "last_message": {
+                            "id": last_id,
                             "text": last.get("text", ""),
-                            "from_self": bool(last.get("from_self", False)),
+                            "from_self": from_self,
                             "timestamp": last.get("timestamp", 0),
                             "type": last.get("type", "text"),
                         },
@@ -1162,7 +1254,7 @@ async def api_inbox(request: Request) -> JSONResponse:
                 )
             return {
                 "ok": True,
-                "unread_total": data.get("unread_messages", 0),
+                "unread_total": unread_total,
                 "conversations": convs,
             }, 200
         except SessionError as exc:
@@ -1206,6 +1298,8 @@ async def api_conversation(request: Request) -> JSONResponse:
                     }
                 )
             msgs.sort(key=lambda x: x["timestamp"])
+            if msgs and msgs[-1].get("id"):
+                _mark_chat_read(conv_id, str(msgs[-1]["id"]))
             return {"ok": True, "messages": msgs}, 200
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
@@ -1227,6 +1321,8 @@ async def api_reply(request: Request) -> JSONResponse:
             report: dict[str, Any] = {}
             resp = client.reply_to_conversation(conv_id, text, report=report)
             ok = bool(resp.ok)
+            if ok:
+                _mark_chat_read(conv_id, "self_replied")
             return {
                 "ok": ok,
                 "delivery": report.get("delivery", "sent"),
@@ -1346,6 +1442,19 @@ async def api_ai_quote_message(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_dismiss_cold(request: Request) -> JSONResponse:
+    conv_id = request.path_params["conv_id"]
+
+    def _run():
+        cur = _dismissed_cold()
+        if conv_id not in cur:
+            cur.append(conv_id)
+        _save_settings({"dismissed_cold": cur[-300:]})
+        return {"ok": True}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
 async def api_bulk_reply(request: Request) -> JSONResponse:
     body = await request.json()
     conv_ids = body.get("conversation_ids") or []
@@ -1398,7 +1507,7 @@ async def api_ai_suggest(request: Request) -> JSONResponse:
     instruction = str(body.get("instruction", "")).strip()
     messages = body.get("messages", [])[-10:]
 
-    if not _gemini_key():
+    if not _ai_active():
         tpl = _LOCAL_FALLBACKS.get(tone, _LOCAL_FALLBACKS["amable"])
         return JSONResponse(
             {
@@ -1534,10 +1643,14 @@ def _load_orders_3d() -> dict[str, Any]:
         if ORDERS_3D_PATH.exists():
             data = json.loads(ORDERS_3D_PATH.read_text(encoding="utf-8"))
             rates = {**DEFAULT_3D_RATES, **(data.get("rates") or {})}
-            return {"rates": rates, "orders": data.get("orders") or []}
+            return {
+                "rates": rates,
+                "orders": data.get("orders") or [],
+                "expenses": data.get("expenses") or [],
+            }
     except Exception:
         pass
-    return {"rates": dict(DEFAULT_3D_RATES), "orders": []}
+    return {"rates": dict(DEFAULT_3D_RATES), "orders": [], "expenses": []}
 
 
 def _save_orders_3d(data: dict[str, Any]) -> None:
@@ -1546,20 +1659,30 @@ def _save_orders_3d(data: dict[str, Any]) -> None:
 
 
 def _compute_order_metrics(order: dict[str, Any], rates: dict[str, float]) -> dict[str, Any]:
+    cat = str(order.get("category") or "3d").lower()
+    if cat not in ("3d", "web"):
+        cat = "3d"
     grams = max(0.0, float(order.get("grams") or 0))
     print_h = max(0.0, float(order.get("print_hours") or 0))
     labor_min = max(0.0, float(order.get("labor_minutes") or 0))
     extra = max(0.0, float(order.get("extra_cost") or 0))
     price = max(0.0, float(order.get("price") or 0))
 
-    c_fil = (grams / 1000.0) * float(rates.get("filament_eur_kg", 11.0))
-    c_elec = print_h * float(rates.get("electricity_eur_h", 0.06))
-    c_wear = print_h * float(rates.get("wear_eur_h", 0.15))
-    c_labor = (labor_min / 60.0) * float(rates.get("labor_eur_h", 10.0))
+    if cat == "web":
+        c_fil = 0.0
+        c_elec = 0.0
+        c_wear = 0.0
+        c_labor = 0.0
+    else:
+        c_fil = (grams / 1000.0) * float(rates.get("filament_eur_kg", 11.0))
+        c_elec = print_h * float(rates.get("electricity_eur_h", 0.06))
+        c_wear = print_h * float(rates.get("wear_eur_h", 0.15))
+        c_labor = (labor_min / 60.0) * float(rates.get("labor_eur_h", 10.0))
     total_cost = round(c_fil + c_elec + c_wear + c_labor + extra, 2)
     profit = round(price - total_cost, 2)
     return {
         **order,
+        "category": cat,
         "cost_breakdown": {
             "filament": round(c_fil, 2),
             "electricity": round(c_elec, 2),
@@ -1578,27 +1701,78 @@ async def api_orders_3d_list(request: Request) -> JSONResponse:
         rates = data["rates"]
         enriched = [_compute_order_metrics(o, rates) for o in data["orders"]]
         enriched.sort(key=lambda x: x.get("created_at", 0), reverse=True)
+        expenses = sorted(data.get("expenses") or [], key=lambda x: x.get("created_at", 0), reverse=True)
 
         delivered = [o for o in enriched if o.get("status") == "delivered"]
         active_or_deliv = [o for o in enriched if o.get("status") != "cancelled"]
         unpaid = [o for o in active_or_deliv if not o.get("paid", False)]
 
+        rev_3d = round(sum(float(o.get("price") or 0) for o in delivered if o["category"] == "3d"), 2)
+        rev_web = round(sum(float(o.get("price") or 0) for o in delivered if o["category"] == "web"), 2)
+        total_rev = round(rev_3d + rev_web, 2)
+        order_costs = round(sum(o["total_cost"] for o in delivered), 2)
+        exp_total = round(sum(float(e.get("amount") or 0) for e in expenses), 2)
+        total_costs = round(order_costs + exp_total, 2)
+        net_profit = round(total_rev - total_costs, 2)
+
         summary = {
-            "delivered_profit": round(sum(o["profit"] for o in delivered), 2),
-            "revenue": round(sum(float(o.get("price") or 0) for o in delivered), 2),
-            "costs": round(sum(o["total_cost"] for o in delivered), 2),
+            "delivered_profit": net_profit,
+            "revenue": total_rev,
+            "revenue_3d": rev_3d,
+            "revenue_web": rev_web,
+            "order_costs": order_costs,
+            "expenses_total": exp_total,
+            "costs": total_costs,
             "unpaid": round(sum(float(o.get("price") or 0) for o in unpaid), 2),
             "counts": {
                 "all": len(enriched),
+                "3d": sum(1 for o in enriched if o["category"] == "3d"),
+                "web": sum(1 for o in enriched if o["category"] == "web"),
+                "expenses": len(expenses),
                 "in_progress": sum(1 for o in enriched if o.get("status") == "in_progress"),
                 "delivered": len(delivered),
                 "unpaid": len(unpaid),
                 "cancelled": sum(1 for o in enriched if o.get("status") == "cancelled"),
             },
         }
-        return {"ok": True, "rates": rates, "summary": summary, "orders": enriched}
+        return {"ok": True, "rates": rates, "summary": summary, "orders": enriched, "expenses": expenses}
 
     return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_expense_save(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title") or "").strip()
+    if not title:
+        return JSONResponse({"ok": False, "error": "Describe el gasto (ej. Bobina PLA negro 1kg)."}, status_code=400)
+
+    def _run():
+        data = _load_orders_3d()
+        exp = {
+            "id": secrets.token_hex(6),
+            "title": title,
+            "amount": max(0.0, float(body.get("amount") or 0)),
+            "grams": max(0.0, float(body.get("grams") or 0)),
+            "notes": str(body.get("notes") or "").strip(),
+            "created_at": int(time.time() * 1000),
+        }
+        data.setdefault("expenses", []).append(exp)
+        _save_orders_3d(data)
+        return {"ok": True, "expense": exp}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_expense_delete(request: Request) -> JSONResponse:
+    exp_id = request.path_params["exp_id"]
+
+    def _run():
+        data = _load_orders_3d()
+        data["expenses"] = [e for e in (data.get("expenses") or []) if e.get("id") != exp_id]
+        _save_orders_3d(data)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
 
 
 async def api_orders_3d_rates(request: Request) -> JSONResponse:
@@ -1628,8 +1802,12 @@ async def api_orders_3d_save(request: Request) -> JSONResponse:
         status_val = str(body.get("status") or "in_progress")
         if status_val not in ("in_progress", "delivered", "cancelled"):
             status_val = "in_progress"
+        cat_val = str(body.get("category") or "3d").lower()
+        if cat_val not in ("3d", "web"):
+            cat_val = "3d"
         record = {
             "id": order_id or secrets.token_hex(6),
+            "category": cat_val,
             "title": title,
             "client": str(body.get("client") or "").strip(),
             "notes": str(body.get("notes") or "").strip(),
@@ -2046,11 +2224,14 @@ routes = [
     Route("/api/ai/extract-order", api_ai_extract_order, methods=["POST"]),
     Route("/api/ai/quote-message", api_ai_quote_message, methods=["POST"]),
     Route("/api/inbox/bulk-reply", api_bulk_reply, methods=["POST"]),
+    Route("/api/chats/{conv_id}/dismiss-cold", api_dismiss_cold, methods=["POST"]),
     Route("/api/orders3d", api_orders_3d_list),
     Route("/api/orders3d", api_orders_3d_save, methods=["POST"]),
     Route("/api/orders3d/rates", api_orders_3d_rates, methods=["POST"]),
     Route("/api/orders3d/{order_id}", api_orders_3d_save, methods=["PUT"]),
     Route("/api/orders3d/{order_id}", api_orders_3d_delete, methods=["DELETE"]),
+    Route("/api/expenses", api_expense_save, methods=["POST"]),
+    Route("/api/expenses/{exp_id}", api_expense_delete, methods=["DELETE"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),

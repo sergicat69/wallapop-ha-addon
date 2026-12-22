@@ -1,4 +1,4 @@
-const CACHE_NAME = "wp-mgr-v2-0-0";
+const CACHE_NAME = "wp-mgr-v2-1-0";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
@@ -8,29 +8,50 @@ self.addEventListener("fetch", (e) => {
 });
 
 self.addEventListener("push", (e) => {
-  let data = { title: "Wallapop Manager", body: "Tienes un nuevo mensaje", url: "./" };
+  let data = { title: "Wallapop Manager", body: "Tienes un nuevo mensaje", url: "./", conv_id: "" };
   try {
     if (e.data) data = { ...data, ...e.data.json() };
   } catch (_) {}
-  e.waitUntil(
+
+  const tasks = [
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: "./static/app-icon.png?v=1.6.1",
       badge: "./static/badge-w.png?v=2.0.0",
       vibrate: [150, 80, 150],
-      data: { url: data.url || "./" },
-    })
-  );
+      data: { url: data.url || "./", conv_id: data.conv_id || "" },
+    }),
+  ];
+
+  if (typeof data.badge_count === "number" && self.navigator && "setAppBadge" in self.navigator) {
+    tasks.push(
+      (data.badge_count > 0
+        ? self.navigator.setAppBadge(data.badge_count)
+        : self.navigator.clearAppBadge()
+      ).catch(() => {})
+    );
+  }
+
+  e.waitUntil(Promise.all(tasks));
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
+  const payload = e.notification.data || {};
+  const convId = payload.conv_id || "";
+  const targetUrl = payload.url || (convId ? `./?conv=${encodeURIComponent(convId)}` : "./");
+
   e.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
-        if ("focus" in client) return client.focus();
+        if ("focus" in client) {
+          if (convId) {
+            client.postMessage({ type: "OPEN_CHAT", conv_id: convId });
+          }
+          return client.focus();
+        }
       }
-      if (self.clients.openWindow) return self.clients.openWindow("./");
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
     })
   );
 });

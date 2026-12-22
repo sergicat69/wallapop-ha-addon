@@ -1,5 +1,16 @@
 # Historial de cambios
 
+## 2.1.0
+- **🌐 Beneficios de Página Web y 🧵 Gastos de filamento en el Dashboard:** apunta ingresos de tu web aparte de los pedidos 3D y registra compras de bobinas/material para ver tu beneficio neto real (**Ingresos 3D + Web − Gastos**).
+- **✅ Chats leídos sincronizados de verdad:** al abrir o responder un chat desaparece el contador de no leídos de forma persistente (sin volver a salir sin leer).
+- **🔴 Globo numérico en el icono de la app móvil:** el icono de FabricadoEn3D en tu móvil muestra la cantidad de mensajes sin leer (Badging API).
+- **📲 Tocar una notificación abre directamente ese chat:** tanto en mensajes nuevos como en avisos del Auto-piloto IA.
+- **↻ Animación de carga al actualizar + auto-recarga al volver a la app:** refresca chats/pedidos al instante y recarga sola si hay una nueva versión desplegada.
+- **⬅️ Gesto "Atrás" de Android mejorado:** cierra modales abiertos y vuelve al menú inicial en lugar de cerrar la app.
+- **❄️ Descartar clientes fríos:** oculta de *Fríos (>3d)* los chats a los que ya hiciste seguimiento y no respondieron.
+- **✨ Botón `✨ IA ON / OFF` en la cabecera:** activa o desactiva la Inteligencia Artificial con un toque y diferencia visual clara.
+- **🗣️ Alexa solo para ventas por defecto** (con opción en Ajustes si prefieres también mensajes) y limpieza de la sección de avisos push de Home Assistant.
+
 ## 2.0.0
 - **🔗 Crear Pedido 3D desde un chat (`🖨️+`):** extrae automáticamente con IA el nombre del cliente, pieza, precio acordado y notas del chat.
 - **💰 Ofertas y contraofertas en el chat:** botones directos para **Aceptar**, **Rechazar** o **Contraofertar** sin abrir la app oficial de Wallapop.

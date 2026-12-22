@@ -1,5 +1,8 @@
+const CLIENT_VERSION = "2.1.0";
+
 const state = {
   orders3d: [],
+  expenses: [],
   rates3d: { filament_eur_kg: 11, electricity_eur_h: 0.06, wear_eur_h: 0.15, labor_eur_h: 10, packaging_eur: 0.5 },
   orderFilter: "all",
   conversations: [],
@@ -12,9 +15,13 @@ const state = {
   chatFilter: "all",
   itemFilter: "all",
   sendingReply: false,
+  aiConfigured: false,
   aiEnabled: false,
   autoReplyEnabled: false,
   loggedIn: false,
+  currentTab: "dashboard",
+  lastVisibleAt: Date.now(),
+  pendingConvId: new URLSearchParams(window.location.search).get("conv") || "",
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -22,9 +29,15 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker
-    .register("./sw.js?v=2.0.0")
+    .register(`./sw.js?v=${CLIENT_VERSION}`)
     .then((reg) => reg.update())
     .catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const msg = event.data || {};
+    if (msg.type === "OPEN_CHAT" && msg.conv_id) {
+      openChatById(msg.conv_id);
+    }
+  });
 }
 
 function showToast(msg, ms = 3000) {
@@ -99,10 +112,48 @@ function fmtEur(v) {
   return `${Number(v || 0).toFixed(2).replace(".", ",")} €`;
 }
 
+// --- Modals & Android Back Navigation ---
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "changelog-modal"];
+
+function openModal(id) {
+  const el = $(`#${id}`);
+  if (!el) return;
+  if (el.classList.contains("hidden")) {
+    el.classList.remove("hidden");
+    try { history.pushState({ modal: id }, ""); } catch (_) {}
+  }
+}
+
+function closeModal(id) {
+  const el = $(`#${id}`);
+  if (el) el.classList.add("hidden");
+  if (id === "chat-modal") state.activeConv = null;
+  if (id === "edit-modal") state.activeItem = null;
+}
+
+window.addEventListener("popstate", () => {
+  for (let i = MODAL_IDS.length - 1; i >= 0; i--) {
+    const id = MODAL_IDS[i];
+    const el = $(`#${id}`);
+    if (el && !el.classList.contains("hidden")) {
+      closeModal(id);
+      return;
+    }
+  }
+  if (state.currentTab !== "dashboard") {
+    switchTab("dashboard", true);
+  }
+});
+
 // --- Tabs ---
-function switchTab(name) {
+function switchTab(name, fromPop = false) {
+  const prev = state.currentTab;
+  state.currentTab = name;
   $$(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+  if (!fromPop && name !== "dashboard" && prev === "dashboard") {
+    try { history.pushState({ tab: name }, ""); } catch (_) {}
+  }
   if (name === "dashboard") loadOrders3D();
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
@@ -115,23 +166,56 @@ function switchTab(name) {
 
 $$(".tab-btn").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
 
+function renderAiPill() {
+  const pill = $("#ai-pill");
+  if (!state.aiConfigured) {
+    pill.classList.add("hidden");
+    return;
+  }
+  pill.classList.remove("hidden");
+  pill.classList.toggle("ai-on", state.aiEnabled);
+  pill.classList.toggle("ai-off", !state.aiEnabled);
+  pill.textContent = state.aiEnabled ? "✨ IA ON" : "IA OFF";
+}
+
+$("#ai-pill").addEventListener("click", async () => {
+  if (!state.aiConfigured) return;
+  const next = !state.aiEnabled;
+  const data = await api("settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ai_active: next }),
+  });
+  if (data.ok) {
+    state.aiEnabled = Boolean(data.ai_enabled);
+    state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
+    renderAiPill();
+    $("#auto-pill").classList.toggle("hidden", !state.autoReplyEnabled);
+    showToast(state.aiEnabled ? "IA activada ✨" : "IA desactivada");
+  }
+});
+
 // --- Status & Settings ---
 async function loadStatus() {
   const pill = $("#status-pill");
   const details = $("#session-details");
   const data = await api("status");
   state.loggedIn = Boolean(data.logged_in && data.verified);
+  state.aiConfigured = Boolean(data.ai_configured);
   state.aiEnabled = Boolean(data.ai_enabled);
   state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
-  $("#ai-pill").classList.toggle("hidden", !state.aiEnabled);
+  renderAiPill();
   $("#auto-pill").classList.toggle("hidden", !state.autoReplyEnabled);
   $("#btn-logout-wp").classList.toggle("hidden", !data.logged_in);
 
   if (data.logged_in && data.verified) {
-    pill.textContent = `Conectado · ${data.unread_count ?? 0} sin leer`;
+    const unreadVal = state.conversations.length
+      ? state.conversations.reduce((acc, c) => acc + (c.unread || 0), 0)
+      : (data.unread_count || 0);
+    pill.textContent = `Conectado · ${unreadVal} sin leer`;
     pill.className = "status-pill ok";
     details.innerHTML = `✅ Sesión activa (${escapeHtml(data.source || "browser")})<br/>Token actual hasta: ${escapeHtml(data.expiry || "auto-renovable")}`;
-    updateBadge(data.unread_count || 0);
+    updateBadge(unreadVal);
   } else if (data.logged_in) {
     pill.textContent = "Sesión caducada";
     pill.className = "status-pill warn";
@@ -224,11 +308,12 @@ async function loadSettings() {
   loadPushStatus().catch(() => {});
   const data = await api("settings");
   if (!data.ok) return;
-  $("#set-gemini-key").value = data.ai_enabled ? "********" : "";
+  $("#set-gemini-key").value = data.ai_configured ? "********" : "";
   $("#set-auto-reply").checked = Boolean(data.auto_reply_enabled);
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
   $("#set-weekly-summary").checked = data.weekly_summary_enabled !== false;
+  $("#set-poll-mins").value = String(data.poll_interval_minutes || 0);
 
   const logCard = $("#autoreply-log-card");
   const logs = data.auto_reply_logs || [];
@@ -254,25 +339,20 @@ async function loadSettings() {
     logCard.classList.add("hidden");
   }
 
-  const notifyBox = $("#ha-notify-box");
-  if (data.notify_services && data.notify_services.length) {
-    notifyBox.classList.remove("hidden");
-    const sel = $("#set-notify-service");
-    sel.innerHTML = `<option value="">Desactivado</option>` +
-      data.notify_services
-        .map((s) => `<option value="${escapeHtml(s)}"${s === data.notify_service ? " selected" : ""}>${escapeHtml(s)}</option>`)
-        .join("");
-    $("#set-poll-mins").value = String(data.poll_interval_minutes || 0);
+  const alexaBox = $("#ha-alexa-box");
+  const alexas = data.alexa_services || [];
+  if (alexas.length) {
+    alexaBox.classList.remove("hidden");
     const alexaSel = $("#set-alexa-service");
-    const alexas = data.alexa_services || [];
     alexaSel.innerHTML = `<option value="">Desactivado</option>` +
       alexas
         .map((s) => `<option value="${escapeHtml(s)}"${s === data.alexa_service ? " selected" : ""}>${escapeHtml(s.replace("notify.alexa_media_", "Alexa · "))}</option>`)
         .join("");
+    $("#set-alexa-mode").value = data.alexa_mode || "sales_only";
     $("#set-alexa-start").value = String(data.alexa_start_hour ?? 9);
     $("#set-alexa-end").value = String(data.alexa_end_hour ?? 21);
   } else {
-    notifyBox.classList.add("hidden");
+    alexaBox.classList.add("hidden");
   }
 }
 
@@ -283,11 +363,11 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_reply_uncertain_mode: $("#set-uncertain-mode").value,
     seller_rules: $("#set-seller-rules").value.trim(),
     weekly_summary_enabled: $("#set-weekly-summary").checked,
+    poll_interval_minutes: Number($("#set-poll-mins").value || 0),
   };
-  if (!$("#ha-notify-box").classList.contains("hidden")) {
-    payload.notify_service = $("#set-notify-service").value;
-    payload.poll_interval_minutes = Number($("#set-poll-mins").value || 0);
+  if (!$("#ha-alexa-box").classList.contains("hidden")) {
     payload.alexa_service = $("#set-alexa-service").value;
+    payload.alexa_mode = $("#set-alexa-mode").value;
     payload.alexa_start_hour = Number($("#set-alexa-start").value || 9);
     payload.alexa_end_hour = Number($("#set-alexa-end").value || 21);
   }
@@ -328,11 +408,6 @@ $("#btn-run-autoreply").addEventListener("click", async () => {
   }
 });
 
-$("#btn-test-notify").addEventListener("click", async () => {
-  const data = await api("notify/test", { method: "POST" });
-  showToast(data.ok ? "Aviso de prueba enviado al móvil ✓" : (data.message || "Guarda primero tu dispositivo"));
-});
-
 $("#btn-test-weekly").addEventListener("click", async () => {
   const data = await api("weekly-summary/test", { method: "POST" });
   showToast(data.ok ? `Resumen enviado: ${data.body}` : "Error enviando resumen", 4500);
@@ -343,14 +418,32 @@ $("#btn-test-alexa").addEventListener("click", async () => {
   showToast(data.ok ? "Aviso de voz enviado a Alexa 🗣️" : (data.message || "Guarda primero un altavoz Alexa"), 3800);
 });
 
+function syncAppBadge(n) {
+  if ("setAppBadge" in navigator) {
+    if (n > 0) navigator.setAppBadge(n).catch(() => {});
+    else if ("clearAppBadge" in navigator) navigator.clearAppBadge().catch(() => {});
+  }
+}
+
 function updateBadge(n) {
+  const count = Math.max(0, Number(n || 0));
   const b = $("#unread-badge");
-  if (n > 0) {
-    b.textContent = n;
+  if (count > 0) {
+    b.textContent = count;
     b.classList.remove("hidden");
   } else {
     b.classList.add("hidden");
   }
+  if (state.loggedIn) {
+    const pill = $("#status-pill");
+    if (pill) pill.textContent = `Conectado · ${count} sin leer`;
+  }
+  syncAppBadge(count);
+}
+
+function recalcUnreadBadge() {
+  const total = state.conversations.reduce((acc, c) => acc + (c.unread || 0), 0);
+  updateBadge(total);
 }
 
 // --- Inbox ---
@@ -377,7 +470,7 @@ function renderInbox() {
     if (state.chatFilter === "waiting" && !c.last_message.from_self) return false;
     if (state.chatFilter === "cold") {
       const age = Date.now() - (c.last_message.timestamp || 0);
-      if (!c.item.is_mine || c.item.status !== "published" || !c.last_message.from_self || age < threeDaysMs) {
+      if (c.dismissed_cold || !c.item.is_mine || c.item.status !== "published" || !c.last_message.from_self || age < threeDaysMs) {
         return false;
       }
     }
@@ -404,10 +497,22 @@ function renderInbox() {
           <div class="chat-item-title">${escapeHtml(c.item.title)} · ${c.item.price ?? ""}€</div>
           <div class="chat-last">${c.last_message.from_self ? "Tú: " : ""}${escapeHtml(c.last_message.text)}</div>
         </div>
+        ${state.chatFilter === "cold" ? `<button type="button" class="btn-dismiss-cold" data-dismiss-cold="${escapeHtml(c.id)}" title="Quitar de fríos">✕ Quitar</button>` : ""}
         ${c.unread > 0 ? `<span class="unread-dot">${c.unread}</span>` : ""}
       </div>`
     )
     .join("");
+  $$(".btn-dismiss-cold").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const cid = btn.dataset.dismissCold;
+      await api(`chats/${encodeURIComponent(cid)}/dismiss-cold`, { method: "POST" });
+      const target = state.conversations.find((x) => x.id === cid);
+      if (target) target.dismissed_cold = true;
+      showToast("Quitado de clientes fríos ✓");
+      renderInbox();
+    })
+  );
   $$(".chat-row").forEach((row) =>
     row.addEventListener("click", () => openChat(row.dataset.id))
   );
@@ -423,14 +528,29 @@ $$("#chat-filters .pill").forEach((p) =>
   })
 );
 
+async function openChatById(convId) {
+  if (!convId || !state.loggedIn) return;
+  switchTab("chats");
+  await loadInbox();
+  const found = state.conversations.find((c) => c.id === convId);
+  if (found) {
+    openChat(convId);
+  }
+}
+
 async function openChat(convId) {
   const conv = state.conversations.find((c) => c.id === convId);
   if (!conv) return;
   state.activeConv = conv;
+  if (conv.unread > 0) {
+    conv.unread = 0;
+    recalcUnreadBadge();
+    renderInbox();
+  }
   $("#chat-modal-user").textContent = conv.with_user.name;
   $("#chat-modal-item").textContent = `${conv.item.title} (${conv.item.price ?? ""}€)`;
   $("#chat-messages").innerHTML = `<div class="empty">Cargando mensajes...</div>`;
-  $("#chat-modal").classList.remove("hidden");
+  openModal("chat-modal");
 
   const data = await api(`conversations/${encodeURIComponent(convId)}`);
   if (!data.ok) {
@@ -542,7 +662,7 @@ $("#btn-chat-to-order").addEventListener("click", async () => {
       price: state.activeConv.item.price || 0,
       notes: "",
     };
-    $("#chat-modal").classList.add("hidden");
+    closeModal("chat-modal");
     switchTab("dashboard");
     openOrderModal(null);
     $("#ord-title").value = r.title || state.activeConv.item.title || "";
@@ -555,10 +675,7 @@ $("#btn-chat-to-order").addEventListener("click", async () => {
   }
 });
 
-$("#chat-back").addEventListener("click", () => {
-  $("#chat-modal").classList.add("hidden");
-  state.activeConv = null;
-});
+$("#chat-back").addEventListener("click", () => closeModal("chat-modal"));
 
 $$(".quick-replies .chip[data-text]").forEach((chip) => {
   chip.addEventListener("click", () => {
@@ -625,6 +742,15 @@ $("#reply-form").addEventListener("submit", async (e) => {
         type: "text",
         timestamp: Date.now(),
       });
+      state.activeConv.unread = 0;
+      state.activeConv.last_message = {
+        ...state.activeConv.last_message,
+        text,
+        from_self: true,
+        timestamp: Date.now(),
+      };
+      recalcUnreadBadge();
+      renderInbox();
       renderMessages();
       input.value = "";
       showToast("Mensaje enviado ✓");
@@ -652,7 +778,7 @@ $("#btn-open-bulk").addEventListener("click", () => {
       .map(([id, title]) => `<option value="${escapeHtml(id)}">${escapeHtml(title)}</option>`)
       .join("");
   renderBulkTargets();
-  $("#bulk-modal").classList.remove("hidden");
+  openModal("bulk-modal");
 });
 
 function renderBulkTargets() {
@@ -680,7 +806,7 @@ function renderBulkTargets() {
 }
 
 $("#bulk-item-select").addEventListener("change", renderBulkTargets);
-$("#bulk-back").addEventListener("click", () => $("#bulk-modal").classList.add("hidden"));
+$("#bulk-back").addEventListener("click", () => closeModal("bulk-modal"));
 
 $("#btn-bulk-select-cold").addEventListener("click", () => {
   const threeDaysMs = 3 * 86400 * 1000;
@@ -689,6 +815,7 @@ $("#btn-bulk-select-cold").addEventListener("click", () => {
     const conv = state.conversations.find((c) => c.id === chk.value);
     const isCold =
       conv &&
+      !conv.dismissed_cold &&
       conv.last_message.from_self &&
       Date.now() - (conv.last_message.timestamp || 0) >= threeDaysMs;
     chk.checked = Boolean(isCold);
@@ -814,13 +941,10 @@ function openEditItem(itemId) {
   } else {
     ext.classList.add("hidden");
   }
-  $("#edit-modal").classList.remove("hidden");
+  openModal("edit-modal");
 }
 
-$("#edit-back").addEventListener("click", () => {
-  $("#edit-modal").classList.add("hidden");
-  state.activeItem = null;
-});
+$("#edit-back").addEventListener("click", () => closeModal("edit-modal"));
 
 $("#btn-ai-improve").addEventListener("click", async () => {
   const btn = $("#btn-ai-improve");
@@ -1255,52 +1379,131 @@ $("#lock-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("#btn-refresh").addEventListener("click", async () => {
-  const ok = await loadStatus();
-  if (ok) {
-    const active = $(".tab-btn.active")?.dataset.tab;
-    if (active === "dashboard") loadOrders3D();
-    if (active === "chats") loadInbox();
-    if (active === "items") loadItems();
+async function refreshAll(silent = false) {
+  const btn = $("#btn-refresh");
+  btn.classList.add("spinning");
+  try {
+    const ok = await loadStatus();
+    const active = state.currentTab;
+    if (active === "dashboard") await loadOrders3D();
+    if (ok) {
+      if (active === "chats") await loadInbox();
+      else loadInbox();
+      if (active === "items") await loadItems();
+    }
+    if (!silent) showToast("Actualizado ✓");
+  } finally {
+    setTimeout(() => btn.classList.remove("spinning"), 350);
   }
-  showToast("Actualizado");
+}
+
+$("#btn-refresh").addEventListener("click", () => refreshAll(false));
+
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible") {
+    state.lastVisibleAt = Date.now();
+    return;
+  }
+  const awayMs = Date.now() - (state.lastVisibleAt || 0);
+  state.lastVisibleAt = Date.now();
+  if (awayMs < 10000) return;
+  try {
+    const st = await api("status");
+    if (st.version && st.version !== CLIENT_VERSION) {
+      showToast(`Nueva versión v${st.version} detectada, actualizando...`, 2000);
+      setTimeout(() => window.location.reload(), 600);
+      return;
+    }
+    refreshAll(true);
+  } catch (_) {}
 });
 
-// --- 3D Dashboard & Orders ---
+// --- 3D + Web + Expenses Dashboard ---
 async function loadOrders3D() {
   const data = await api("orders3d");
   if (!data.ok) return;
   state.orders3d = data.orders || [];
+  state.expenses = data.expenses || [];
   if (data.rates) state.rates3d = data.rates;
   const s = data.summary || {};
   $("#dash-profit").textContent = fmtEur(s.delivered_profit);
+  $("#dash-profit").style.color = (s.delivered_profit || 0) < 0 ? "var(--danger)" : "";
   $("#dash-revenue").textContent = fmtEur(s.revenue);
+  $("#dash-rev-split").textContent = `3D: ${Math.round(s.revenue_3d || 0)}€ · Web: ${Math.round(s.revenue_web || 0)}€`;
   $("#dash-costs").textContent = fmtEur(s.costs);
+  $("#dash-cost-split").textContent = `Ped: ${Math.round(s.order_costs || 0)}€ · Fil: ${Math.round(s.expenses_total || 0)}€`;
   $("#dash-unpaid").textContent = fmtEur(s.unpaid);
   renderOrders3D();
 }
 
+function renderExpenseCard(e) {
+  const dateStr = e.created_at ? formatTime(e.created_at) : "";
+  return `
+    <div class="order-card expense-card">
+      <div class="order-top">
+        <span class="order-title">🧵 ${escapeHtml(e.title)}</span>
+        <span class="order-profit neg">-${fmtEur(e.amount)}</span>
+      </div>
+      <div class="order-meta" style="justify-content:space-between;align-items:center;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="ord-badge cancelled">Gasto</span>
+          ${e.grams ? `<span>${e.grams}g</span>` : ""}
+          ${e.notes ? `<span>${escapeHtml(e.notes)}</span>` : ""}
+          ${dateStr ? `<span>${dateStr}</span>` : ""}
+        </div>
+        <button type="button" class="btn-dismiss-cold" data-del-exp="${escapeHtml(e.id)}">✕</button>
+      </div>
+    </div>`;
+}
+
 function renderOrders3D() {
   const box = $("#orders-list");
+  if (state.orderFilter === "expenses") {
+    if (!state.expenses.length) {
+      box.innerHTML = `
+        <div class="empty-card">
+          <h3>Sin gastos registrados</h3>
+          <p>Usa el botón <strong>🧵 + Gasto</strong> para apuntar compras de bobinas de filamento o material y restarlas de tu beneficio.</p>
+        </div>`;
+      return;
+    }
+    box.innerHTML = state.expenses.map(renderExpenseCard).join("");
+    bindExpenseDeleteButtons();
+    return;
+  }
+
   const filtered = state.orders3d.filter((o) => {
+    const cat = (o.category || "3d").toLowerCase();
+    if (state.orderFilter === "3d") return cat === "3d";
+    if (state.orderFilter === "web") return cat === "web";
     if (state.orderFilter === "in_progress") return o.status === "in_progress";
     if (state.orderFilter === "delivered") return o.status === "delivered";
     if (state.orderFilter === "unpaid") return o.status !== "cancelled" && !o.paid;
     if (state.orderFilter === "cancelled") return o.status === "cancelled";
     return true;
   });
-  if (!filtered.length) {
+
+  const showExpensesToo = state.orderFilter === "all" && state.expenses.length > 0;
+  if (!filtered.length && !showExpensesToo) {
     const fil = Number(state.rates3d.filament_eur_kg || 11).toFixed(0);
     box.innerHTML = `
       <div class="empty-card">
         <h3>${state.orders3d.length ? "Sin pedidos en este filtro" : "Todavía no hay pedidos"}</h3>
-        <p>Apunta el primero con los gramos y las horas de impresión: el coste (filamento a ${fil} €/kg, luz, desgaste y tu tiempo) y el beneficio se calculan solos.</p>
+        <p>Apunta pedidos 3D (filamento a ${fil} €/kg, luz, desgaste), ingresos de tu página web o compras de filamento.</p>
       </div>`;
     return;
   }
-  box.innerHTML = filtered
+
+  const ordersHtml = filtered
     .map((o) => {
+      const cat = (o.category || "3d").toLowerCase();
       const stLabel = o.status === "delivered" ? "Entregado" : o.status === "cancelled" ? "Cancelado" : "En curso";
+      const catBadge = cat === "web"
+        ? `<span class="ord-badge web">🌐 Web</span>`
+        : `<span class="ord-badge cat3d">🖨️ 3D</span>`;
+      const techMeta = cat === "web"
+        ? `<span>Ingreso: ${fmtEur(o.price)}${o.total_cost ? ` · Coste: ${fmtEur(o.total_cost)}` : ""}</span>`
+        : `<span>Venta: ${fmtEur(o.price)} · Coste: ${fmtEur(o.total_cost)}</span><span>${o.grams || 0}g · ${o.print_hours || 0}h</span>`;
       return `
         <div class="order-card" data-ord-id="${escapeHtml(o.id)}">
           <div class="order-top">
@@ -1308,17 +1511,34 @@ function renderOrders3D() {
             <span class="order-profit ${o.profit < 0 ? "neg" : ""}">${o.profit >= 0 ? "+" : ""}${fmtEur(o.profit)}</span>
           </div>
           <div class="order-meta">
+            ${catBadge}
             <span class="ord-badge ${o.status}">${stLabel}</span>
             ${!o.paid && o.status !== "cancelled" ? `<span class="ord-badge unpaid">Sin cobrar</span>` : ""}
             ${o.client ? `<span>👤 ${escapeHtml(o.client)}</span>` : ""}
-            <span>Venta: ${fmtEur(o.price)} · Coste: ${fmtEur(o.total_cost)}</span>
-            <span>${o.grams || 0}g · ${o.print_hours || 0}h</span>
+            ${techMeta}
           </div>
         </div>`;
     })
     .join("");
-  $$(".order-card").forEach((card) =>
+
+  const expHtml = showExpensesToo ? state.expenses.map(renderExpenseCard).join("") : "";
+  box.innerHTML = ordersHtml + expHtml;
+
+  $$(".order-card[data-ord-id]").forEach((card) =>
     card.addEventListener("click", () => openOrderModal(card.dataset.ordId))
+  );
+  bindExpenseDeleteButtons();
+}
+
+function bindExpenseDeleteButtons() {
+  $$("[data-del-exp]").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm("¿Borrar este gasto?")) return;
+      await api(`expenses/${encodeURIComponent(btn.dataset.delExp)}`, { method: "DELETE" });
+      showToast("Gasto borrado");
+      loadOrders3D();
+    })
   );
 }
 
@@ -1331,11 +1551,30 @@ $$("#orders-filters .pill").forEach((p) =>
   })
 );
 
+function syncOrderCategoryFields() {
+  const isWeb = $("#ord-category").value === "web";
+  $("#ord-3d-fields").classList.toggle("hidden", isWeb);
+  $("#ord-title-label").textContent = isWeb ? "Proyecto Web / Servicio" : "Producto / encargo 3D";
+  $("#ord-extra-label").textContent = isWeb ? "Costes / dominio / extras (€)" : "Embalaje / extras (€)";
+  updateOrderLiveCalc();
+}
+
+$("#ord-category").addEventListener("change", () => {
+  if ($("#ord-category").value === "web" && !$("#ord-id").value) {
+    $("#ord-grams").value = 0;
+    $("#ord-hours").value = 0;
+    $("#ord-labor").value = 0;
+    $("#ord-extra").value = 0;
+  }
+  syncOrderCategoryFields();
+});
+
 function updateOrderLiveCalc() {
   const r = state.rates3d;
+  const isWeb = $("#ord-category").value === "web";
   const price = Number($("#ord-price").value || 0);
-  const grams = Number($("#ord-grams").value || 0);
-  const hours = Number($("#ord-hours").value || 0);
+  const grams = isWeb ? 0 : Number($("#ord-grams").value || 0);
+  const hours = isWeb ? 0 : Number($("#ord-hours").value || 0);
   const labor = Number($("#ord-labor").value || 0);
   const extra = Number($("#ord-extra").value || 0);
   const cost =
@@ -1355,8 +1594,9 @@ function updateOrderLiveCalc() {
 
 function openOrderModal(orderId = null) {
   const existing = orderId ? state.orders3d.find((x) => x.id === orderId) : null;
-  $("#order-modal-title").textContent = existing ? "Editar pedido 3D" : "Nuevo pedido 3D";
+  $("#order-modal-title").textContent = existing ? "Editar pedido / ingreso" : "Nuevo pedido / ingreso";
   $("#ord-id").value = existing ? existing.id : "";
+  $("#ord-category").value = existing ? (existing.category || "3d") : "3d";
   $("#ord-title").value = existing ? existing.title : "";
   $("#ord-client").value = existing ? existing.client || "" : "";
   $("#ord-price").value = existing ? existing.price : "";
@@ -1368,22 +1608,52 @@ function openOrderModal(orderId = null) {
   $("#ord-paid").checked = existing ? Boolean(existing.paid) : false;
   $("#ord-notes").value = existing ? existing.notes || "" : "";
   $("#btn-ord-delete").classList.toggle("hidden", !existing);
-  updateOrderLiveCalc();
-  $("#order-modal").classList.remove("hidden");
+  syncOrderCategoryFields();
+  openModal("order-modal");
 }
 
 $("#btn-new-order").addEventListener("click", () => openOrderModal(null));
-$("#order-back").addEventListener("click", () => $("#order-modal").classList.add("hidden"));
+$("#order-back").addEventListener("click", () => closeModal("order-modal"));
+
+$("#btn-new-expense").addEventListener("click", () => {
+  $("#expense-form").reset();
+  openModal("expense-modal");
+});
+$("#expense-back").addEventListener("click", () => closeModal("expense-modal"));
+
+$("#expense-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    title: $("#exp-title").value.trim(),
+    amount: Number($("#exp-amount").value || 0),
+    grams: Number($("#exp-grams").value || 0),
+    notes: $("#exp-notes").value.trim(),
+  };
+  const data = await api("expenses", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (data.ok) {
+    closeModal("expense-modal");
+    showToast("Gasto registrado ✓");
+    loadOrders3D();
+  } else {
+    showToast(data.error || "Error guardando gasto");
+  }
+});
 
 $("#order-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const id = $("#ord-id").value.trim();
+  const isWeb = $("#ord-category").value === "web";
   const payload = {
+    category: $("#ord-category").value,
     title: $("#ord-title").value.trim(),
     client: $("#ord-client").value.trim(),
     price: Number($("#ord-price").value || 0),
-    grams: Number($("#ord-grams").value || 0),
-    print_hours: Number($("#ord-hours").value || 0),
+    grams: isWeb ? 0 : Number($("#ord-grams").value || 0),
+    print_hours: isWeb ? 0 : Number($("#ord-hours").value || 0),
     labor_minutes: Number($("#ord-labor").value || 0),
     extra_cost: Number($("#ord-extra").value || 0),
     status: $("#ord-status").value,
@@ -1397,20 +1667,20 @@ $("#order-form").addEventListener("submit", async (e) => {
     body: JSON.stringify(payload),
   });
   if (data.ok) {
-    $("#order-modal").classList.add("hidden");
-    showToast(id ? "Pedido actualizado ✓" : "Pedido 3D guardado ✓");
+    closeModal("order-modal");
+    showToast(id ? "Registro actualizado ✓" : "Guardado ✓");
     loadOrders3D();
   } else {
-    showToast(data.error || "Error guardando pedido");
+    showToast(data.error || "Error guardando");
   }
 });
 
 $("#btn-ord-delete").addEventListener("click", async () => {
   const id = $("#ord-id").value.trim();
-  if (!id || !confirm("¿Borrar este pedido 3D?")) return;
+  if (!id || !confirm("¿Borrar este registro?")) return;
   await api(`orders3d/${encodeURIComponent(id)}`, { method: "DELETE" });
-  $("#order-modal").classList.add("hidden");
-  showToast("Pedido borrado");
+  closeModal("order-modal");
+  showToast("Registro borrado");
   loadOrders3D();
 });
 
@@ -1421,10 +1691,10 @@ $("#btn-open-rates").addEventListener("click", () => {
   $("#rate-wear").value = r.wear_eur_h ?? 0.15;
   $("#rate-labor").value = r.labor_eur_h ?? 10;
   $("#rate-pack").value = r.packaging_eur ?? 0.5;
-  $("#rates-modal").classList.remove("hidden");
+  openModal("rates-modal");
 });
 
-$("#rates-back").addEventListener("click", () => $("#rates-modal").classList.add("hidden"));
+$("#rates-back").addEventListener("click", () => closeModal("rates-modal"));
 
 // --- 3D Quote Calculator ---
 function updateQuoteCalc() {
@@ -1454,9 +1724,9 @@ function updateQuoteCalc() {
 
 $("#btn-open-quote").addEventListener("click", () => {
   updateQuoteCalc();
-  $("#quote-modal").classList.remove("hidden");
+  openModal("quote-modal");
 });
-$("#quote-back").addEventListener("click", () => $("#quote-modal").classList.add("hidden"));
+$("#quote-back").addEventListener("click", () => closeModal("quote-modal"));
 
 $("#btn-q-ai").addEventListener("click", async () => {
   const btn = $("#btn-q-ai");
@@ -1532,11 +1802,11 @@ function renderSimpleMarkdown(md) {
 
 $("#btn-version").addEventListener("click", async () => {
   $("#changelog-body").innerHTML = `<div class="empty">Cargando novedades...</div>`;
-  $("#changelog-modal").classList.remove("hidden");
+  openModal("changelog-modal");
   const data = await api("changelog");
   $("#changelog-body").innerHTML = renderSimpleMarkdown(data.markdown || "");
 });
-$("#changelog-back").addEventListener("click", () => $("#changelog-modal").classList.add("hidden"));
+$("#changelog-back").addEventListener("click", () => closeModal("changelog-modal"));
 
 $("#rates-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1553,7 +1823,7 @@ $("#rates-form").addEventListener("submit", async (e) => {
   });
   if (data.ok) {
     state.rates3d = data.rates;
-    $("#rates-modal").classList.add("hidden");
+    closeModal("rates-modal");
     showToast("Tarifas de coste actualizadas ✓");
     loadOrders3D();
   }
@@ -1561,6 +1831,7 @@ $("#rates-form").addEventListener("submit", async (e) => {
 
 // --- Boot ---
 async function bootApp() {
+  try { history.replaceState({ base: true }, ""); } catch (_) {}
   const auth = await api("auth/status");
   if (auth.password_required && !auth.authenticated) {
     showLock();
@@ -1572,7 +1843,14 @@ async function bootApp() {
   loadOrders3D();
   const ok = await loadStatus();
   if (ok) {
-    loadInbox();
+    await loadInbox();
+    if (state.pendingConvId) {
+      const targetId = state.pendingConvId;
+      state.pendingConvId = "";
+      try { history.replaceState({ base: true }, "", window.location.pathname); } catch (_) {}
+      switchTab("chats");
+      openChat(targetId);
+    }
   }
 }
 

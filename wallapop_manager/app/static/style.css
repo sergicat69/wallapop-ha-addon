@@ -96,7 +96,12 @@ code { background: var(--surface-2); padding: 2px 5px; border-radius: 5px; font-
 .status-pill.ok { color: var(--accent); }
 .status-pill.warn { color: #f5a623; }
 .mini-pill { font-size: 11px; font-weight: 700; color: #d5c6ff; background: rgba(155, 123, 255, 0.18); border: 1px solid rgba(155, 123, 255, 0.45); padding: 4px 8px; border-radius: 999px; }
+.ai-toggle { cursor: pointer; transition: all 0.2s ease; }
+.ai-toggle.ai-on { color: #ffffff; background: linear-gradient(135deg, #8b5cf6, #13c1ac); border-color: transparent; box-shadow: 0 0 10px rgba(155, 123, 255, 0.35); }
+.ai-toggle.ai-off { color: var(--muted); background: var(--surface-2); border-color: var(--border); opacity: 0.72; }
 .auto-pill { color: #05201d; background: var(--accent); border-color: var(--accent); }
+@keyframes spin360 { to { transform: rotate(360deg); } }
+.icon-btn.spinning { animation: spin360 0.75s linear infinite; color: var(--accent); border-color: var(--accent); }
 .divider { height: 1px; background: var(--border); margin: 4px 0; }
 .inline-check { padding-top: 0 !important; }
 .log-list { display: flex; flex-direction: column; gap: 8px; }
@@ -428,10 +433,26 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 }
 .dash-metrics > div { display: flex; flex-direction: column; gap: 3px; }
 .dash-metrics strong { font-size: 17px; font-weight: 700; }
+.dash-sub { font-size: 10px; color: var(--muted); }
 .dash-pills .pill.active { background: #ffffff; color: #0b1116; border-color: #ffffff; }
-.btn-orange { background: #ff8c24; color: #140b00; font-weight: 700; border-radius: 999px; padding: 14px 18px; font-size: 16px; }
+.btn-orange { background: #ff8c24; color: #140b00; font-weight: 700; border-radius: 999px; padding: 14px 16px; font-size: 15px; }
 .btn-orange:active { background: #e87a14; }
+.btn-expense { background: var(--surface-2); color: #ff8c8c; border: 1px solid rgba(229, 72, 77, 0.45); font-weight: 700; border-radius: 999px; padding: 14px 16px; font-size: 15px; }
 .dash-cta-wrap { margin-top: 16px; }
+.expense-card { border-left: 3px solid var(--danger); }
+.ord-badge.web { background: rgba(74, 163, 255, 0.2); color: #7cc0ff; }
+.ord-badge.cat3d { background: rgba(155, 123, 255, 0.18); color: #d5c6ff; }
+.btn-dismiss-cold {
+  background: rgba(229, 72, 77, 0.14);
+  color: #ff8c8c;
+  border: 1px solid rgba(229, 72, 77, 0.35);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
 .empty-card {
   background: var(--surface);
   border: 1px solid var(--border);
