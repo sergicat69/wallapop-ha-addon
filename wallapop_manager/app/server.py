@@ -820,6 +820,237 @@ def _build_weekly_summary_sync() -> tuple[str, str]:
     return title, body
 
 
+def _parse_created_at_ms(raw_val: Any) -> tuple[int, int | None]:
+    if not raw_val:
+        return 0, None
+    try:
+        if isinstance(raw_val, (int, float)):
+            ms = int(raw_val if raw_val > 1e11 else raw_val * 1000)
+        else:
+            s = str(raw_val).strip()
+            if s.isdigit():
+                v = int(s)
+                ms = v if v > 1e11 else v * 1000
+            else:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                ms = int(dt.timestamp() * 1000)
+        age_days = max(0, int((time.time() * 1000 - ms) // 86400000))
+        return ms, age_days
+    except Exception:
+        return 0, None
+
+
+REPUBLISH_STATE_PATH = DATA_DIR / "republish_state.json"
+
+
+def _auto_republish_cfg() -> dict[str, Any]:
+    s = _load_settings()
+    days = int(s.get("auto_republish_days") or 20)
+    per_day = int(s.get("auto_republish_per_day") or 1)
+    return {
+        "enabled": bool(s.get("auto_republish_enabled", False)),
+        "days": max(5, min(90, days)),
+        "per_day": 2 if per_day >= 2 else 1,
+        "use_ai": bool(s.get("auto_republish_use_ai", True)),
+    }
+
+
+def _load_republish_state() -> dict[str, Any]:
+    if REPUBLISH_STATE_PATH.exists():
+        try:
+            d = json.loads(REPUBLISH_STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {"date": "", "slots_done": [], "logs": []}
+
+
+def _save_republish_state(st: dict[str, Any]) -> None:
+    st["logs"] = (st.get("logs") or [])[:25]
+    REPUBLISH_STATE_PATH.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _republish_item_sync(
+    item_id: str,
+    title_override: str | None = None,
+    desc_override: str | None = None,
+    price_override: Any = None,
+    use_ai: bool = False,
+) -> tuple[dict[str, Any], int]:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="wp_repub_"))
+    try:
+        client = _get_client()
+        it = client.item(item_id, authed=True)
+        title = str(title_override if title_override not in (None, "") else (getattr(it, "title", "") or "")).strip()[:50]
+        description = str(desc_override if desc_override is not None else (getattr(it, "description", "") or "")).strip()
+        price_val = float(price_override if price_override not in (None, "") else (getattr(it, "price", 0) or 0))
+        cat_id = str(getattr(it, "category", None) or getattr(it, "category_id", None) or "10088")
+        condition = str(getattr(it, "condition", None) or "good") or "good"
+        shipping_allowed = bool(getattr(it, "shippable", True))
+
+        ai_improved = False
+        if use_ai and _ai_active():
+            prompt = (
+                "Refresca y mejora ligeramente este anuncio de Wallapop España para resubirlo arriba y que llame más la atención, "
+                "usando saltos de línea e iconos con buen gusto (✨, ✅, 📦, 💬) sin inventar datos falsos.\n"
+                "Devuelve EXCLUSIVAMENTE JSON con:\n"
+                "- title: título atractivo en español (MÁXIMO 48 caracteres)\n"
+                "- description: descripción mejorada en español\n\n"
+                f"Título actual: {title}\n"
+                f"Precio actual: {price_val} €\n"
+                f"Descripción actual: {description}\n"
+            )
+            ai_res, _ = _call_gemini_sync([{"text": prompt}], True)
+            if ai_res.get("ok") and isinstance(ai_res.get("result"), dict):
+                r = ai_res["result"]
+                if r.get("title"):
+                    title = str(r["title"]).strip()[:50]
+                if r.get("description"):
+                    description = str(r["description"]).strip()
+                ai_improved = True
+
+        img_urls: list[str] = []
+        for img in (getattr(it, "images", None) or [])[:10]:
+            if isinstance(img, str) and img.startswith("http"):
+                img_urls.append(img)
+            elif isinstance(img, dict):
+                urls_dict = img.get("urls") if isinstance(img.get("urls"), dict) else img
+                u = (
+                    urls_dict.get("original")
+                    or urls_dict.get("xlarge")
+                    or urls_dict.get("large")
+                    or urls_dict.get("medium")
+                    or ""
+                )
+                if u:
+                    img_urls.append(str(u))
+
+        if not img_urls:
+            return {"ok": False, "error": "No se encontraron fotos en el anuncio original."}, 400
+
+        photo_paths: list[str] = []
+        for idx, u in enumerate(img_urls):
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                raw_img = resp.read()
+            if raw_img:
+                dest = tmp_dir / f"repub_{idx}.jpg"
+                dest.write_bytes(raw_img)
+                photo_paths.append(str(dest))
+
+        if not photo_paths:
+            return {"ok": False, "error": "No se pudieron descargar las fotos para resubir."}, 400
+
+        pub_resp = client.publish(
+            photo_paths=photo_paths,
+            title=title,
+            price=price_val,
+            category_leaf_id=cat_id,
+            condition=condition,
+            description=description,
+            max_weight_kg=1,
+            shipping_allowed=shipping_allowed,
+        )
+        if not pub_resp.ok:
+            return {
+                "ok": False,
+                "error": f"No se pudo crear el anuncio nuevo (el antiguo NO se ha borrado): {pub_resp.error_reason or pub_resp.status}",
+            }, 400
+
+        del_resp = client.delete_item(item_id)
+        return {
+            "ok": True,
+            "title": title,
+            "ai_improved": ai_improved,
+            "old_deleted": bool(del_resp.ok),
+            "message": (
+                "¡Anuncio mejorado con IA y resubido arriba! 🚀✨"
+                if ai_improved and del_resp.ok
+                else "¡Anuncio resubido arriba del todo! 🚀"
+                if del_resp.ok
+                else "Anuncio nuevo publicado (borra el antiguo manualmente si sigue apareciendo)."
+            ),
+        }, 200
+    except Exception as exc:
+        return {"ok": False, "error": f"Error resubiendo anuncio: {exc}"}, 500
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _run_auto_republish_once_sync(force: bool = False) -> dict[str, Any]:
+    cfg = _auto_republish_cfg()
+    if not force and not cfg["enabled"]:
+        return {"ok": True, "skipped": True}
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    st = _load_republish_state()
+    if st.get("date") != today:
+        st["date"] = today
+        st["slots_done"] = []
+
+    slot = "manual"
+    if not force:
+        slots_cfg = [(13, 0, "13"), (19, 30, "19")] if cfg["per_day"] >= 2 else [(19, 30, "19")]
+        due_slot = None
+        for h, m, sid in slots_cfg:
+            if sid not in st["slots_done"] and (now.hour > h or (now.hour == h and now.minute >= m)):
+                due_slot = sid
+                break
+        if not due_slot:
+            return {"ok": True, "skipped": True}
+        slot = due_slot
+
+    try:
+        client = _get_client()
+        user_hash = _extract_user_hash(client)
+        if not user_hash:
+            return {"ok": False, "error": "Sin sesión de Wallapop"}
+        raw_items = client.seller_items(user_hash, pages=3, max_items=100)
+        candidates = []
+        for it in raw_items:
+            if getattr(it, "sold", False) or getattr(it, "reserved", False):
+                continue
+            ms, age_days = _parse_created_at_ms(getattr(it, "created_at", ""))
+            if age_days is not None and age_days >= cfg["days"]:
+                candidates.append((age_days, ms, it))
+        if not candidates:
+            if not force:
+                st["slots_done"].append(slot)
+                _save_republish_state(st)
+            return {"ok": True, "republished": False, "message": f"No hay anuncios activos con más de {cfg['days']} días."}
+
+        # Pick the oldest listing
+        candidates.sort(key=lambda x: (-x[0], x[1]))
+        age_days, _, target = candidates[0]
+        tid = str(getattr(target, "id", None) or getattr(target, "item_id", ""))
+        orig_title = str(getattr(target, "title", "") or "")
+
+        res, _ = _republish_item_sync(tid, use_ai=cfg["use_ai"])
+        if not force:
+            st["slots_done"].append(slot)
+        st.setdefault("logs", []).insert(
+            0,
+            {
+                "ts": int(time.time() * 1000),
+                "title": res.get("title") or orig_title,
+                "age_days": age_days,
+                "ok": bool(res.get("ok")),
+                "ai_improved": bool(res.get("ai_improved")),
+                "message": res.get("message") or res.get("error") or "",
+            },
+        )
+        _save_republish_state(st)
+        if res.get("ok"):
+            _notify_all_sync(
+                "🚀 Anuncio resubido arriba",
+                f"«{res.get('title') or orig_title}» (llevaba {age_days} días) ya está arriba del todo en Wallapop.",
+            )
+        return res
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def _check_weekly_summary_sync() -> None:
     if not _weekly_summary_enabled():
         return
@@ -841,6 +1072,7 @@ async def _background_watcher() -> None:
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_weekly_summary_sync)
+        await anyio.to_thread.run_sync(_run_auto_republish_once_sync, False)
         mins = _poll_minutes()
         has_push = bool(_WEBPUSH_LIB_OK and (_load_or_create_webpush().get("subscriptions") or []))
         if mins > 0 or _auto_reply_enabled() or has_push or bool(_alexa_service()):
@@ -957,7 +1189,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.2.0",
+            "version": "2.3.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -977,6 +1209,8 @@ async def api_status(request: Request) -> JSONResponse:
 async def api_settings_get(request: Request) -> JSONResponse:
     def _run():
         st = _load_autoreply_state()
+        rep_st = _load_republish_state()
+        rep_cfg = _auto_republish_cfg()
         all_svcs = _list_ha_notify_services_sync()
         start_h, end_h = _alexa_hours()
         return {
@@ -988,6 +1222,11 @@ async def api_settings_get(request: Request) -> JSONResponse:
             "seller_rules": _seller_rules(),
             "weekly_summary_enabled": _weekly_summary_enabled(),
             "auto_reply_logs": (st.get("logs") or [])[:15],
+            "auto_republish_enabled": rep_cfg["enabled"],
+            "auto_republish_days": rep_cfg["days"],
+            "auto_republish_per_day": rep_cfg["per_day"],
+            "auto_republish_use_ai": rep_cfg["use_ai"],
+            "auto_republish_logs": (rep_st.get("logs") or [])[:10],
             "poll_interval_minutes": _poll_minutes(),
             "alexa_service": _alexa_service(),
             "alexa_mode": _alexa_mode(),
@@ -1018,6 +1257,14 @@ async def api_settings_save(request: Request) -> JSONResponse:
         updates["seller_rules"] = str(body["seller_rules"] or "").strip()
     if "weekly_summary_enabled" in body:
         updates["weekly_summary_enabled"] = bool(body["weekly_summary_enabled"])
+    if "auto_republish_enabled" in body:
+        updates["auto_republish_enabled"] = bool(body["auto_republish_enabled"])
+    if "auto_republish_days" in body:
+        updates["auto_republish_days"] = max(5, min(90, int(body["auto_republish_days"] or 20)))
+    if "auto_republish_per_day" in body:
+        updates["auto_republish_per_day"] = 2 if int(body["auto_republish_per_day"] or 1) >= 2 else 1
+    if "auto_republish_use_ai" in body:
+        updates["auto_republish_use_ai"] = bool(body["auto_republish_use_ai"])
     if "alexa_service" in body:
         updates["alexa_service"] = str(body["alexa_service"] or "").strip()
     if "alexa_mode" in body:
@@ -1066,6 +1313,11 @@ async def api_alexa_test(request: Request) -> JSONResponse:
 
 async def api_autoreply_run_now(request: Request) -> JSONResponse:
     res = await anyio.to_thread.run_sync(_poll_once_sync, True)
+    return JSONResponse(res, status_code=(200 if res.get("ok") else 400))
+
+
+async def api_republish_run_now(request: Request) -> JSONResponse:
+    res = await anyio.to_thread.run_sync(_run_auto_republish_once_sync, True)
     return JSONResponse(res, status_code=(200 if res.get("ok") else 400))
 
 
@@ -2107,6 +2359,7 @@ async def api_items(request: Request) -> JSONResponse:
                             or first.get("original")
                             or ""
                         )
+                    created_ms, age_days = _parse_created_at_ms(getattr(it, "created_at", ""))
                     items_out.append(
                         {
                             "id": getattr(it, "id", None) or getattr(it, "item_id", ""),
@@ -2118,22 +2371,31 @@ async def api_items(request: Request) -> JSONResponse:
                             "sold": bool(getattr(it, "sold", False)),
                             "image_url": img_url,
                             "url": getattr(it, "url", ""),
-                            "category_id": getattr(it, "category_id", None),
+                            "category_id": getattr(it, "category", None) or getattr(it, "category_id", None),
                             "condition": getattr(it, "condition", ""),
+                            "created_at": str(getattr(it, "created_at", "") or ""),
+                            "created_at_ms": created_ms,
+                            "age_days": age_days,
+                            "views": int(getattr(it, "views", 0) or 0),
+                            "favorites": int(getattr(it, "favorites", 0) or 0),
                         }
                     )
+            rep_cfg = _auto_republish_cfg()
             active = [i for i in items_out if not i["sold"] and not i["reserved"]]
             reserved = [i for i in items_out if i["reserved"] and not i["sold"]]
             sold = [i for i in items_out if i["sold"]]
+            stale = [i for i in active if i["age_days"] is not None and i["age_days"] >= rep_cfg["days"]]
             total_value = round(sum(i["price"] for i in active) + sum(i["price"] for i in reserved), 2)
             return {
                 "ok": True,
                 "items": items_out,
+                "republish_days": rep_cfg["days"],
                 "stats": {
                     "total": len(items_out),
                     "active": len(active),
                     "reserved": len(reserved),
                     "sold": len(sold),
+                    "stale": len(stale),
                     "total_value": total_value,
                 },
             }, 200
@@ -2208,83 +2470,14 @@ async def api_republish_item(request: Request) -> JSONResponse:
     except Exception:
         body = {}
 
-    def _run():
-        tmp_dir = Path(tempfile.mkdtemp(prefix="wp_repub_"))
-        try:
-            client = _get_client()
-            it = client.item(item_id, authed=True)
-            title = str(body.get("title") or getattr(it, "title", "") or "").strip()[:50]
-            description = str(body.get("description") if body.get("description") is not None else (getattr(it, "description", "") or "")).strip()
-            price_val = float(body.get("price") if body.get("price") not in (None, "") else (getattr(it, "price", 0) or 0))
-            cat_id = str(getattr(it, "category_id", None) or "10088")
-            condition = str(getattr(it, "condition", None) or "good")
-            raw_data = getattr(it, "raw", None) or {}
-            shipping_info = raw_data.get("shipping") if isinstance(raw_data, dict) else {}
-            shipping_allowed = bool(shipping_info.get("user_allows_shipping", True)) if isinstance(shipping_info, dict) else True
-
-            # Extract highest-res image URLs
-            img_urls: list[str] = []
-            for img in (getattr(it, "images", None) or [])[:10]:
-                if isinstance(img, str) and img.startswith("http"):
-                    img_urls.append(img)
-                elif isinstance(img, dict):
-                    urls_dict = img.get("urls") if isinstance(img.get("urls"), dict) else img
-                    u = (
-                        urls_dict.get("original")
-                        or urls_dict.get("xlarge")
-                        or urls_dict.get("large")
-                        or urls_dict.get("medium")
-                        or ""
-                    )
-                    if u:
-                        img_urls.append(str(u))
-
-            if not img_urls:
-                return {"ok": False, "error": "No se encontraron fotos en el anuncio original."}, 400
-
-            photo_paths: list[str] = []
-            for idx, u in enumerate(img_urls):
-                req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw_img = resp.read()
-                if raw_img:
-                    dest = tmp_dir / f"repub_{idx}.jpg"
-                    dest.write_bytes(raw_img)
-                    photo_paths.append(str(dest))
-
-            if not photo_paths:
-                return {"ok": False, "error": "No se pudieron descargar las fotos para resubir."}, 400
-
-            # Publish NEW listing first so we NEVER lose the ad if publish fails
-            pub_resp = client.publish(
-                photo_paths=photo_paths,
-                title=title,
-                price=price_val,
-                category_leaf_id=cat_id,
-                condition=condition,
-                description=description,
-                max_weight_kg=1,
-                shipping_allowed=shipping_allowed,
-            )
-            if not pub_resp.ok:
-                return {
-                    "ok": False,
-                    "error": f"No se pudo crear el anuncio nuevo (el antiguo NO se ha borrado): {pub_resp.error_reason or pub_resp.status}",
-                }, 400
-
-            # New listing is live -> now delete old listing
-            del_resp = client.delete_item(item_id)
-            return {
-                "ok": True,
-                "old_deleted": bool(del_resp.ok),
-                "message": "¡Anuncio resubido arriba del todo! 🚀" if del_resp.ok else "Anuncio nuevo publicado (borra el antiguo manualmente si sigue apareciendo).",
-            }, 200
-        except Exception as exc:
-            return {"ok": False, "error": f"Error resubiendo anuncio: {exc}"}, 500
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    payload, status = await anyio.to_thread.run_sync(_run)
+    payload, status = await anyio.to_thread.run_sync(
+        _republish_item_sync,
+        item_id,
+        body.get("title"),
+        body.get("description"),
+        body.get("price"),
+        bool(body.get("use_ai", False)),
+    )
     return JSONResponse(payload, status_code=status)
 
 
@@ -2373,6 +2566,7 @@ routes = [
     Route("/api/settings", api_settings_get),
     Route("/api/settings", api_settings_save, methods=["POST"]),
     Route("/api/autoreply/run", api_autoreply_run_now, methods=["POST"]),
+    Route("/api/republish/run", api_republish_run_now, methods=["POST"]),
     Route("/api/weekly-summary/test", api_weekly_summary_test, methods=["POST"]),
     Route("/api/alexa/test", api_alexa_test, methods=["POST"]),
     Route("/api/notify/test", api_notify_test, methods=["POST"]),

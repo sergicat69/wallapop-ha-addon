@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.2.0";
+const CLIENT_VERSION = "2.3.0";
 
 const state = {
   orders3d: [],
@@ -7,6 +7,7 @@ const state = {
   orderFilter: "all",
   monthFilter: "all",
   scannedExpenses: [],
+  republishDays: 20,
   conversations: [],
   items: [],
   categories: [],
@@ -344,6 +345,10 @@ async function loadSettings() {
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
   $("#set-weekly-summary").checked = data.weekly_summary_enabled !== false;
+  $("#set-auto-republish").checked = Boolean(data.auto_republish_enabled);
+  $("#set-republish-days").value = String(data.auto_republish_days || 20);
+  $("#set-republish-per-day").value = String(data.auto_republish_per_day || 1);
+  $("#set-republish-ai").checked = data.auto_republish_use_ai !== false;
   $("#set-poll-mins").value = String(data.poll_interval_minutes || 0);
 
   const logCard = $("#autoreply-log-card");
@@ -394,6 +399,10 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_reply_uncertain_mode: $("#set-uncertain-mode").value,
     seller_rules: $("#set-seller-rules").value.trim(),
     weekly_summary_enabled: $("#set-weekly-summary").checked,
+    auto_republish_enabled: $("#set-auto-republish").checked,
+    auto_republish_days: Number($("#set-republish-days").value || 20),
+    auto_republish_per_day: Number($("#set-republish-per-day").value || 1),
+    auto_republish_use_ai: $("#set-republish-ai").checked,
     poll_interval_minutes: Number($("#set-poll-mins").value || 0),
   };
   if (!$("#ha-alexa-box").classList.contains("hidden")) {
@@ -442,6 +451,24 @@ $("#btn-run-autoreply").addEventListener("click", async () => {
 $("#btn-test-weekly").addEventListener("click", async () => {
   const data = await api("weekly-summary/test", { method: "POST" });
   showToast(data.ok ? `Resumen enviado: ${data.body}` : "Error enviando resumen", 4500);
+});
+
+$("#btn-run-republish-now").addEventListener("click", async () => {
+  if (!confirm("¿Resubir ahora tu anuncio activo más antiguo que supere los días configurados?")) return;
+  const btn = $("#btn-run-republish-now");
+  btn.disabled = true;
+  btn.textContent = "🚀 Resubiendo...";
+  try {
+    const data = await api("republish/run", { method: "POST" });
+    showToast(data.message || data.error || "Completado", 4500);
+    if (data.ok) {
+      state.items = [];
+      loadSettings();
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🚀 Resubir ahora el anuncio más antiguo";
+  }
 });
 
 $("#btn-test-alexa").addEventListener("click", async () => {
@@ -916,14 +943,26 @@ async function loadItems() {
   }
   state.items = data.items || [];
   state.stats = data.stats || null;
+  state.republishDays = data.republish_days || 20;
   if (state.stats) {
     $("#st-total").textContent = state.stats.total;
     $("#st-active").textContent = state.stats.active;
     $("#st-reserved").textContent = state.stats.reserved;
     $("#st-value").textContent = `${Math.round(state.stats.total_value)} €`;
     $("#items-stats").classList.remove("hidden");
+    const pillStale = $("#pill-stale");
+    if (pillStale) {
+      const sc = state.stats.stale || 0;
+      pillStale.textContent = `🚀 Resubir (>${state.republishDays}d)${sc ? ` · ${sc}` : ""}`;
+    }
   }
   renderItems();
+}
+
+function formatItemDate(it) {
+  if (!it.created_at_ms) return "";
+  const d = new Date(it.created_at_ms).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+  return it.age_days != null ? `📅 ${d} (${it.age_days}d)` : `📅 ${d}`;
 }
 
 function renderItems() {
@@ -932,34 +971,73 @@ function renderItems() {
   const box = $("#items-list");
   let filtered = state.items.filter((it) => {
     if (state.itemFilter === "active" && (it.sold || it.reserved)) return false;
+    if (state.itemFilter === "stale") {
+      if (it.sold || it.reserved || it.age_days == null || it.age_days < state.republishDays) return false;
+    }
     if (state.itemFilter === "reserved" && (!it.reserved || it.sold)) return false;
     if (state.itemFilter === "sold" && !it.sold) return false;
     if (q && !(it.title || "").toLowerCase().includes(q)) return false;
     return true;
   });
+  if (state.itemFilter === "stale" && sort === "default") {
+    filtered = [...filtered].sort((a, b) => (b.age_days || 0) - (a.age_days || 0));
+  }
   if (sort === "price_desc") filtered = [...filtered].sort((a, b) => b.price - a.price);
   if (sort === "price_asc") filtered = [...filtered].sort((a, b) => a.price - b.price);
   if (sort === "title") filtered = [...filtered].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
 
   if (!filtered.length) {
-    box.innerHTML = `<div class="empty">No hay anuncios con ese filtro</div>`;
+    box.innerHTML = `<div class="empty">${
+      state.itemFilter === "stale"
+        ? `¡Genial! No tienes anuncios activos con más de ${state.republishDays} días`
+        : "No hay anuncios con ese filtro"
+    }</div>`;
     return;
   }
   box.innerHTML = filtered
-    .map(
-      (it) => `
+    .map((it) => {
+      const isStale = !it.sold && !it.reserved && it.age_days != null && it.age_days >= state.republishDays;
+      const tagHtml = it.sold
+        ? `<span class="item-tag sold">Vendido</span>`
+        : it.reserved
+          ? `<span class="item-tag reserved">Reservado</span>`
+          : isStale
+            ? `<span class="item-tag stale">Hace ${it.age_days}d</span>`
+            : "";
+      const dateTxt = formatItemDate(it);
+      const statsTxt = `👁️ ${it.views || 0} · ❤️ ${it.favorites || 0}`;
+      const repubBtns =
+        state.itemFilter === "stale"
+          ? `<div class="item-repub-actions">
+               <button type="button" class="btn btn-secondary" data-repub-id="${escapeHtml(it.id)}" data-repub-ai="0">🚀 Resubir</button>
+               <button type="button" class="btn btn-ai" data-repub-id="${escapeHtml(it.id)}" data-repub-ai="1">✨ + IA</button>
+             </div>`
+          : "";
+      return `
       <div class="item-card" data-id="${escapeHtml(it.id)}">
         <div class="item-img-wrap">
           <img class="item-img" src="${escapeHtml(it.image_url || "./static/icon.svg")}" alt="" />
-          ${it.sold ? `<span class="item-tag sold">Vendido</span>` : it.reserved ? `<span class="item-tag reserved">Reservado</span>` : ""}
+          ${tagHtml}
         </div>
         <div class="item-body">
           <div class="item-price">${it.price ?? 0} €</div>
           <div class="item-title">${escapeHtml(it.title)}</div>
+          <div class="item-meta-row">
+            <span>${dateTxt}</span>
+            <span>${statsTxt}</span>
+          </div>
+          ${repubBtns}
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
+  $$("[data-repub-id]").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const useAi = btn.dataset.repubAi === "1";
+      await triggerRepublish(btn.dataset.repubId, useAi, btn);
+    })
+  );
   $$(".item-card").forEach((card) =>
     card.addEventListener("click", () => openEditItem(card.dataset.id))
   );
@@ -1076,27 +1154,22 @@ $("#btn-act-delete").addEventListener("click", () =>
   runItemAction("delete", "¿Borrar definitivamente este anuncio?")
 );
 
-$("#btn-act-republish").addEventListener("click", async () => {
-  if (!state.activeItem) return;
-  if (
-    !confirm(
-      "Se publicará una copia NUEVA arriba del todo en Wallapop con tus mismas fotos y texto, y después se borrará el anuncio antiguo. ¿Continuar?"
-    )
-  ) {
-    return;
+async function triggerRepublish(itemId, useAi = false, btnEl = null, overrides = null) {
+  const msg = useAi
+    ? "La IA mejorará el título y descripción, publicará una copia NUEVA arriba del todo en Wallapop con tus mismas fotos y después borrará el antiguo. ¿Continuar?"
+    : "Se publicará una copia NUEVA arriba del todo en Wallapop con tus mismas fotos y texto, y después se borrará el anuncio antiguo. ¿Continuar?";
+  if (!confirm(msg)) return;
+  const origTxt = btnEl ? btnEl.textContent : "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = useAi ? "✨ IA + Resubiendo..." : "🚀 Resubiendo...";
   }
-  const btn = $("#btn-act-republish");
-  btn.disabled = true;
-  btn.textContent = "🚀 Resubiendo fotos y publicando...";
   try {
-    const data = await api(`items/${encodeURIComponent(state.activeItem.id)}/republish`, {
+    const payload = { use_ai: useAi, ...(overrides || {}) };
+    const data = await api(`items/${encodeURIComponent(itemId)}/republish`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: $("#edit-title").value,
-        price: $("#edit-price").value,
-        description: $("#edit-description").value,
-      }),
+      body: JSON.stringify(payload),
     });
     if (data.ok) {
       showToast(data.message || "¡Anuncio resubido arriba del todo! 🚀", 4500);
@@ -1106,9 +1179,29 @@ $("#btn-act-republish").addEventListener("click", async () => {
       showToast(data.error || "No se pudo resubir el anuncio", 5000);
     }
   } finally {
-    btn.disabled = false;
-    btn.textContent = "🚀 Resubir arriba (republicar y borrar antiguo)";
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origTxt;
+    }
   }
+}
+
+$("#btn-act-republish").addEventListener("click", () => {
+  if (!state.activeItem) return;
+  triggerRepublish(state.activeItem.id, false, $("#btn-act-republish"), {
+    title: $("#edit-title").value,
+    price: $("#edit-price").value,
+    description: $("#edit-description").value,
+  });
+});
+
+$("#btn-act-republish-ai").addEventListener("click", () => {
+  if (!state.activeItem) return;
+  triggerRepublish(state.activeItem.id, true, $("#btn-act-republish-ai"), {
+    title: $("#edit-title").value,
+    price: $("#edit-price").value,
+    description: $("#edit-description").value,
+  });
 });
 
 // --- Categories & Publish + AI Vision ---

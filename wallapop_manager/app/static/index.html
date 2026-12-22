@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.2.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.3.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.2</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.3</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -146,6 +146,7 @@
         <div class="filter-pills" id="item-filters">
           <button class="pill active" data-filter="all">Todos</button>
           <button class="pill" data-filter="active">Activos</button>
+          <button class="pill" data-filter="stale" id="pill-stale">🚀 Resubir (&gt;20d)</button>
           <button class="pill" data-filter="reserved">Reservados</button>
           <button class="pill" data-filter="sold">Vendidos</button>
         </div>
@@ -296,6 +297,39 @@
             <button id="btn-run-autoreply" type="button" class="btn btn-secondary">⚡ Revisar chats</button>
             <button id="btn-test-weekly" type="button" class="btn btn-secondary">📊 Probar resumen</button>
           </div>
+
+          <div class="divider"></div>
+          <h3>🚀 Auto-resubir anuncios antiguos</h3>
+          <p class="muted small">
+            Resube automáticamente tus anuncios activos más antiguos (publica uno nuevo arriba y borra el viejo) para mantenerlos siempre arriba sin disparar límites de Wallapop.
+          </p>
+          <label class="field checkbox-field inline-check">
+            <input id="set-auto-republish" type="checkbox" />
+            <span>Activar auto-resubida automática</span>
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span>Antigüedad mínima</span>
+              <select id="set-republish-days">
+                <option value="15">Más de 15 días</option>
+                <option value="20" selected>Más de 20 días</option>
+                <option value="30">Más de 30 días</option>
+                <option value="45">Más de 45 días</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Frecuencia diaria</span>
+              <select id="set-republish-per-day">
+                <option value="1" selected>1 al día (19:30)</option>
+                <option value="2">2 al día (13:00 y 19:30)</option>
+              </select>
+            </label>
+          </div>
+          <label class="field checkbox-field inline-check">
+            <input id="set-republish-ai" type="checkbox" checked />
+            <span>✨ Refrescar título y descripción con IA al resubir</span>
+          </label>
+          <button id="btn-run-republish-now" type="button" class="btn btn-secondary btn-full">🚀 Resubir ahora el anuncio más antiguo</button>
 
           <div class="divider"></div>
           <label class="field">
@@ -470,7 +504,10 @@
         </label>
         <button type="submit" class="btn btn-primary btn-full">Guardar cambios</button>
       </form>
-      <button id="btn-act-republish" type="button" class="btn btn-ai btn-full" style="margin-top:12px;">🚀 Resubir arriba (republicar y borrar antiguo)</button>
+      <div class="row-2" style="margin-top:12px;">
+        <button id="btn-act-republish" type="button" class="btn btn-secondary">🚀 Resubir arriba</button>
+        <button id="btn-act-republish-ai" type="button" class="btn btn-ai">✨ Resubir + IA</button>
+      </div>
       <div class="action-grid">
         <button id="btn-act-reserve" class="btn btn-secondary">Reservar</button>
         <button id="btn-act-sold" class="btn btn-secondary">Marcar vendido</button>
@@ -707,6 +744,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.2.0"></script>
+  <script src="./static/app.js?v=2.3.0"></script>
 </body>
 </html>

@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 2.3.0
+- **📅 Fecha de publicación, días, visitas y favoritos en cada anuncio:** ahora cada tarjeta de *Anuncios* muestra cuándo se publicó (ej. `2 dic · 20d`) junto a sus visitas (`👁️`) y favoritos (`❤️`).
+- **🚀 Nueva pestaña/filtro `🚀 Resubir (>20d)` en Anuncios:** agrupa tus anuncios activos con más de 20 días y te permite resubirlos arriba en 1 toque (**`🚀 Resubir`** o **`✨ + IA`** para refrescar título y descripción antes de publicar).
+- **🤖 Auto-resubida automática diaria en la Raspberry (Ajustes):** elige **1 al día (19:30)** o **2 al día (13:00 y 19:30)**, la antigüedad mínima (15/20/30/45 días) y si quieres que la IA mejore el texto, con aviso push cada vez que resube uno.
+
 ## 2.2.0
 - **📸 Escáner IA de facturas y capturas de pedido (Bambu Lab, Amazon, tickets):** en *🧵 + Gasto*, sube una captura y la IA extrae todas las bobinas/gastos con su código, gramos y precio rebajado exacto para guardarlos todos de golpe.
 - **🔁 Botón "Duplicar" visible en pedidos y gastos:** duplica cualquier bobina o pedido en 1 toque tanto desde la tarjeta del Dashboard como desde el editor.
