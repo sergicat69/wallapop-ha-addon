@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.1.1" />
+  <link rel="stylesheet" href="./static/style.css?v=2.2.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.1.1</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.2</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -73,6 +73,22 @@
               <strong id="dash-unpaid">0,00 €</strong>
             </div>
           </div>
+        </div>
+
+        <div class="dash-toolbar">
+          <select id="dash-month-filter" class="month-select" aria-label="Filtrar por mes">
+            <option value="all">📅 Todos los meses</option>
+          </select>
+          <button id="btn-toggle-chart" type="button" class="btn btn-secondary btn-compact">📊 Gráfica</button>
+          <button id="btn-export-csv" type="button" class="btn btn-secondary btn-compact">📤 CSV</button>
+        </div>
+
+        <div id="dash-chart-card" class="card dash-chart-card hidden">
+          <div class="chart-head">
+            <span>Evolución mensual</span>
+            <span class="chart-legend"><i class="leg-in"></i>Ingresos <i class="leg-out"></i>Gastos</span>
+          </div>
+          <div id="dash-chart-bars" class="chart-bars"></div>
         </div>
 
         <div class="filter-pills dash-pills" id="orders-filters">
@@ -454,6 +470,7 @@
         </label>
         <button type="submit" class="btn btn-primary btn-full">Guardar cambios</button>
       </form>
+      <button id="btn-act-republish" type="button" class="btn btn-ai btn-full" style="margin-top:12px;">🚀 Resubir arriba (republicar y borrar antiguo)</button>
       <div class="action-grid">
         <button id="btn-act-reserve" class="btn btn-secondary">Reservar</button>
         <button id="btn-act-sold" class="btn btn-secondary">Marcar vendido</button>
@@ -540,6 +557,7 @@
         </div>
 
         <button type="submit" class="btn btn-orange btn-full">Guardar pedido</button>
+        <button id="btn-ord-duplicate" type="button" class="btn btn-secondary btn-full hidden">🔁 Duplicar pedido</button>
         <button id="btn-ord-delete" type="button" class="btn btn-danger btn-full hidden">Borrar pedido</button>
       </form>
     </div>
@@ -641,6 +659,13 @@
       </div>
     </div>
     <div class="modal-body">
+      <div id="exp-scan-box" class="ai-box" style="margin-bottom:14px;">
+        <input id="exp-scan-file" type="file" accept="image/*" class="hidden" />
+        <button id="btn-scan-expense" type="button" class="btn btn-ai btn-full">📸 Escanear captura / factura con IA</button>
+        <div class="muted small">Sube una captura de Bambu Lab, Amazon o ticket: la IA saca todas las bobinas y precios rebajados de golpe.</div>
+        <div id="exp-scan-results" class="form-stack hidden"></div>
+      </div>
+
       <form id="expense-form" class="form-stack">
         <input type="hidden" id="exp-id" />
         <label class="field">
@@ -662,6 +687,7 @@
           <textarea id="exp-notes" rows="2" placeholder="Ej. Bambu Lab / Sunlu Amazon..."></textarea>
         </label>
         <button type="submit" class="btn btn-primary btn-full">Guardar gasto</button>
+        <button id="btn-exp-duplicate" type="button" class="btn btn-secondary btn-full hidden">🔁 Duplicar gasto</button>
         <button id="btn-exp-delete" type="button" class="btn btn-danger btn-full hidden">Borrar gasto</button>
       </form>
     </div>
@@ -681,6 +707,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.1.1"></script>
+  <script src="./static/app.js?v=2.2.0"></script>
 </body>
 </html>

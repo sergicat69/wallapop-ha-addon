@@ -441,6 +441,48 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .btn-orange:active { background: #e87a14; }
 .btn-expense { background: var(--surface-2); color: #ff8c8c; border: 1px solid rgba(229, 72, 77, 0.45); font-weight: 700; border-radius: 999px; padding: 14px 16px; font-size: 15px; }
 .dash-cta-wrap { margin-top: 16px; }
+.dash-toolbar { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; }
+.month-select { flex: 1; padding: 8px 10px !important; font-size: 13px !important; }
+.btn-compact { padding: 8px 11px !important; font-size: 12px !important; white-space: nowrap; }
+.dash-chart-card { padding: 12px 14px; margin-bottom: 12px; }
+.chart-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.chart-legend { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.chart-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.leg-in { background: var(--accent); }
+.leg-out { background: var(--danger); }
+.chart-bars { display: flex; align-items: flex-end; justify-content: space-around; gap: 8px; height: 112px; padding-top: 14px; }
+.chart-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+.chart-pair { display: flex; align-items: flex-end; gap: 4px; height: 78px; width: 100%; justify-content: center; }
+.chart-bar { width: 14px; border-radius: 4px 4px 0 0; min-height: 2px; transition: height 0.25s ease; }
+.chart-bar.in { background: var(--accent); }
+.chart-bar.out { background: var(--danger); }
+.chart-lbl { font-size: 10px; color: var(--muted); text-transform: capitalize; }
+.chart-val { font-size: 10px; font-weight: 700; color: var(--text); }
+.card-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+.btn-dup-inline {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.scan-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.scan-item-row input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); flex-shrink: 0; }
+.scan-item-info { flex: 1; min-width: 0; }
+.scan-item-title { font-weight: 700; color: var(--text); }
+.scan-item-sub { color: var(--muted); font-size: 11px; }
 .expense-card { border-left: 3px solid var(--danger); }
 .ord-badge.web { background: rgba(74, 163, 255, 0.2); color: #7cc0ff; }
 .ord-badge.cat3d { background: rgba(155, 123, 255, 0.18); color: #d5c6ff; }

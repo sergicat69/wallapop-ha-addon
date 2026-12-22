@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2.2.0
+- **📸 Escáner IA de facturas y capturas de pedido (Bambu Lab, Amazon, tickets):** en *🧵 + Gasto*, sube una captura y la IA extrae todas las bobinas/gastos con su código, gramos y precio rebajado exacto para guardarlos todos de golpe.
+- **🔁 Botón "Duplicar" visible en pedidos y gastos:** duplica cualquier bobina o pedido en 1 toque tanto desde la tarjeta del Dashboard como desde el editor.
+- **📅 Filtro por mes + 📊 Gráfica de evolución mensual + 📤 Exportar CSV/Excel:** analiza tus ingresos, gastos y beneficio mes a mes y descarga tu contabilidad lista para Excel.
+- **🚀 Resubir anuncio arriba en 1 toque:** en *Anuncios*, publica una copia nueva arriba del todo en Wallapop con tus mismas fotos y texto y borra automáticamente el anuncio antiguo (solo si el nuevo se publicó con éxito).
+
 ## 2.1.1
 - **✏️ Editar gastos:** toca cualquier gasto/bobina en el Dashboard para modificar su concepto, importe, gramos o notas.
 - **💶 Importes exactos con céntimos (`0,01 €`):** ya puedes introducir cualquier importe exacto (como `10,77 €`) en gastos, pedidos, anuncios y tarifas.

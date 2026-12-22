@@ -1,10 +1,12 @@
-const CLIENT_VERSION = "2.1.1";
+const CLIENT_VERSION = "2.2.0";
 
 const state = {
   orders3d: [],
   expenses: [],
   rates3d: { filament_eur_kg: 11, electricity_eur_h: 0.06, wear_eur_h: 0.15, labor_eur_h: 10, packaging_eur: 0.5 },
   orderFilter: "all",
+  monthFilter: "all",
+  scannedExpenses: [],
   conversations: [],
   items: [],
   categories: [],
@@ -1074,6 +1076,41 @@ $("#btn-act-delete").addEventListener("click", () =>
   runItemAction("delete", "¿Borrar definitivamente este anuncio?")
 );
 
+$("#btn-act-republish").addEventListener("click", async () => {
+  if (!state.activeItem) return;
+  if (
+    !confirm(
+      "Se publicará una copia NUEVA arriba del todo en Wallapop con tus mismas fotos y texto, y después se borrará el anuncio antiguo. ¿Continuar?"
+    )
+  ) {
+    return;
+  }
+  const btn = $("#btn-act-republish");
+  btn.disabled = true;
+  btn.textContent = "🚀 Resubiendo fotos y publicando...";
+  try {
+    const data = await api(`items/${encodeURIComponent(state.activeItem.id)}/republish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: $("#edit-title").value,
+        price: $("#edit-price").value,
+        description: $("#edit-description").value,
+      }),
+    });
+    if (data.ok) {
+      showToast(data.message || "¡Anuncio resubido arriba del todo! 🚀", 4500);
+      closeModal("edit-modal");
+      loadItems();
+    } else {
+      showToast(data.error || "No se pudo resubir el anuncio", 5000);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🚀 Resubir arriba (republicar y borrar antiguo)";
+  }
+});
+
 // --- Categories & Publish + AI Vision ---
 async function loadCategories() {
   const data = await api("categories");
@@ -1469,22 +1506,176 @@ document.addEventListener("visibilitychange", async () => {
 });
 
 // --- 3D + Web + Expenses Dashboard ---
+function monthKeyFromTs(ts) {
+  const d = new Date(ts || Date.now());
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function monthLabel(ym) {
+  const [y, m] = ym.split("-");
+  const d = new Date(Number(y), Number(m) - 1, 1);
+  const name = d.toLocaleDateString("es-ES", { month: "short", year: "numeric" });
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function populateMonthFilter() {
+  const sel = $("#dash-month-filter");
+  const months = new Set();
+  state.orders3d.forEach((o) => months.add(monthKeyFromTs(o.created_at || o.updated_at)));
+  state.expenses.forEach((e) => months.add(monthKeyFromTs(e.created_at || e.updated_at)));
+  const sorted = Array.from(months).sort().reverse();
+  sel.innerHTML =
+    `<option value="all">📅 Todos los meses</option>` +
+    sorted.map((ym) => `<option value="${ym}">${monthLabel(ym)}</option>`).join("");
+  if (state.monthFilter !== "all" && !months.has(state.monthFilter)) {
+    state.monthFilter = "all";
+  }
+  sel.value = state.monthFilter;
+}
+
+function getMonthFilteredData() {
+  const mf = state.monthFilter;
+  const orders = mf === "all" ? state.orders3d : state.orders3d.filter((o) => monthKeyFromTs(o.created_at || o.updated_at) === mf);
+  const expenses = mf === "all" ? state.expenses : state.expenses.filter((e) => monthKeyFromTs(e.created_at || e.updated_at) === mf);
+  return { orders, expenses };
+}
+
+function updateDashboardSummary() {
+  const { orders, expenses } = getMonthFilteredData();
+  const delivered = orders.filter((o) => o.status === "delivered");
+  const unpaid = orders.filter((o) => o.status !== "cancelled" && !o.paid);
+  const rev3d = delivered.filter((o) => (o.category || "3d") === "3d").reduce((a, o) => a + Number(o.price || 0), 0);
+  const revWeb = delivered.filter((o) => (o.category || "3d") === "web").reduce((a, o) => a + Number(o.price || 0), 0);
+  const totalRev = rev3d + revWeb;
+  const orderCosts = delivered.reduce((a, o) => a + Number(o.total_cost || 0), 0);
+  const expTotal = expenses.reduce((a, e) => a + Number(e.amount || 0), 0);
+  const totalCosts = orderCosts + expTotal;
+  const netProfit = totalRev - totalCosts;
+  const unpaidTotal = unpaid.reduce((a, o) => a + Number(o.price || 0), 0);
+
+  $("#dash-profit").textContent = fmtEur(netProfit);
+  $("#dash-profit").style.color = netProfit < 0 ? "var(--danger)" : "";
+  $("#dash-revenue").textContent = fmtEur(totalRev);
+  $("#dash-rev-split").textContent = `3D: ${Math.round(rev3d)}€ · Web: ${Math.round(revWeb)}€`;
+  $("#dash-costs").textContent = fmtEur(totalCosts);
+  $("#dash-cost-split").textContent = `Ped: ${Math.round(orderCosts)}€ · Fil: ${Math.round(expTotal)}€`;
+  $("#dash-unpaid").textContent = fmtEur(unpaidTotal);
+}
+
+function renderMonthlyChart() {
+  const box = $("#dash-chart-bars");
+  const buckets = new Map();
+  const now = new Date();
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    buckets.set(ym, { rev: 0, cost: 0 });
+  }
+  state.orders3d.forEach((o) => {
+    if (o.status !== "delivered") return;
+    const ym = monthKeyFromTs(o.created_at || o.updated_at);
+    if (!buckets.has(ym)) return;
+    const b = buckets.get(ym);
+    b.rev += Number(o.price || 0);
+    b.cost += Number(o.total_cost || 0);
+  });
+  state.expenses.forEach((e) => {
+    const ym = monthKeyFromTs(e.created_at || e.updated_at);
+    if (!buckets.has(ym)) return;
+    buckets.get(ym).cost += Number(e.amount || 0);
+  });
+
+  let maxVal = 1;
+  buckets.forEach((b) => {
+    maxVal = Math.max(maxVal, b.rev, b.cost);
+  });
+  box.innerHTML = Array.from(buckets.entries())
+    .map(([ym, b]) => {
+      const hIn = Math.max(2, Math.round((b.rev / maxVal) * 74));
+      const hOut = Math.max(2, Math.round((b.cost / maxVal) * 74));
+      const net = Math.round(b.rev - b.cost);
+      const shortLbl = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)) - 1, 1).toLocaleDateString("es-ES", { month: "short" });
+      return `
+        <div class="chart-col">
+          <div class="chart-val" style="color:${net < 0 ? "var(--danger)" : "var(--accent)"}">${net >= 0 ? "+" : ""}${net}€</div>
+          <div class="chart-pair">
+            <div class="chart-bar in" style="height:${hIn}px" title="Ingresos: ${fmtEur(b.rev)}"></div>
+            <div class="chart-bar out" style="height:${hOut}px" title="Gastos: ${fmtEur(b.cost)}"></div>
+          </div>
+          <div class="chart-lbl">${shortLbl}</div>
+        </div>`;
+    })
+    .join("");
+}
+
 async function loadOrders3D() {
   const data = await api("orders3d");
   if (!data.ok) return;
   state.orders3d = data.orders || [];
   state.expenses = data.expenses || [];
   if (data.rates) state.rates3d = data.rates;
-  const s = data.summary || {};
-  $("#dash-profit").textContent = fmtEur(s.delivered_profit);
-  $("#dash-profit").style.color = (s.delivered_profit || 0) < 0 ? "var(--danger)" : "";
-  $("#dash-revenue").textContent = fmtEur(s.revenue);
-  $("#dash-rev-split").textContent = `3D: ${Math.round(s.revenue_3d || 0)}€ · Web: ${Math.round(s.revenue_web || 0)}€`;
-  $("#dash-costs").textContent = fmtEur(s.costs);
-  $("#dash-cost-split").textContent = `Ped: ${Math.round(s.order_costs || 0)}€ · Fil: ${Math.round(s.expenses_total || 0)}€`;
-  $("#dash-unpaid").textContent = fmtEur(s.unpaid);
+  populateMonthFilter();
+  updateDashboardSummary();
+  renderMonthlyChart();
   renderOrders3D();
 }
+
+$("#dash-month-filter").addEventListener("change", () => {
+  state.monthFilter = $("#dash-month-filter").value;
+  updateDashboardSummary();
+  renderOrders3D();
+});
+
+$("#btn-toggle-chart").addEventListener("click", () => {
+  $("#dash-chart-card").classList.toggle("hidden");
+});
+
+$("#btn-export-csv").addEventListener("click", () => {
+  const { orders, expenses } = getMonthFilteredData();
+  const rows = [["Fecha", "Tipo", "Concepto", "Cliente", "Estado", "Cobrado", "Ingresos (€)", "Gastos/Costes (€)", "Beneficio (€)", "Gramos", "Horas", "Notas"]];
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  orders.forEach((o) => {
+    const dt = new Date(o.created_at || Date.now()).toLocaleDateString("es-ES");
+    rows.push([
+      dt,
+      (o.category || "3d") === "web" ? "Web" : "Pedido 3D",
+      o.title,
+      o.client || "",
+      o.status,
+      o.paid ? "Sí" : "No",
+      Number(o.price || 0).toFixed(2).replace(".", ","),
+      Number(o.total_cost || 0).toFixed(2).replace(".", ","),
+      Number(o.profit || 0).toFixed(2).replace(".", ","),
+      o.grams || 0,
+      o.print_hours || 0,
+      o.notes || "",
+    ]);
+  });
+  expenses.forEach((e) => {
+    const dt = new Date(e.created_at || Date.now()).toLocaleDateString("es-ES");
+    rows.push([
+      dt,
+      "Gasto Filamento",
+      e.title,
+      "",
+      "pagado",
+      "Sí",
+      "0,00",
+      Number(e.amount || 0).toFixed(2).replace(".", ","),
+      (-Number(e.amount || 0)).toFixed(2).replace(".", ","),
+      e.grams || 0,
+      0,
+      e.notes || "",
+    ]);
+  });
+  const csv = "\uFEFF" + rows.map((r) => r.map(esc).join(";")).join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `FabricadoEn3D_${state.monthFilter === "all" ? "completo" : state.monthFilter}.csv`;
+  a.click();
+  showToast("CSV exportado para Excel 📤");
+});
 
 function renderExpenseCard(e) {
   const dateStr = e.created_at ? formatTime(e.created_at) : "";
@@ -1501,28 +1692,33 @@ function renderExpenseCard(e) {
           ${e.notes ? `<span>${escapeHtml(e.notes)}</span>` : ""}
           ${dateStr ? `<span>${dateStr}</span>` : ""}
         </div>
-        <button type="button" class="btn-dismiss-cold" data-del-exp="${escapeHtml(e.id)}">✕</button>
+        <div class="card-actions">
+          <button type="button" class="btn-dup-inline" data-dup-exp="${escapeHtml(e.id)}">🔁 Duplicar</button>
+          <button type="button" class="btn-dismiss-cold" data-del-exp="${escapeHtml(e.id)}" title="Borrar">✕</button>
+        </div>
       </div>
     </div>`;
 }
 
 function renderOrders3D() {
   const box = $("#orders-list");
+  const { orders, expenses } = getMonthFilteredData();
+
   if (state.orderFilter === "expenses") {
-    if (!state.expenses.length) {
+    if (!expenses.length) {
       box.innerHTML = `
         <div class="empty-card">
           <h3>Sin gastos registrados</h3>
-          <p>Usa el botón <strong>🧵 + Gasto</strong> para apuntar compras de bobinas de filamento o material y restarlas de tu beneficio.</p>
+          <p>Usa el botón <strong>🧵 + Gasto</strong> para apuntar compras de bobinas o escanear una factura con IA.</p>
         </div>`;
       return;
     }
-    box.innerHTML = state.expenses.map(renderExpenseCard).join("");
+    box.innerHTML = expenses.map(renderExpenseCard).join("");
     bindExpenseDeleteButtons();
     return;
   }
 
-  const filtered = state.orders3d.filter((o) => {
+  const filtered = orders.filter((o) => {
     const cat = (o.category || "3d").toLowerCase();
     if (state.orderFilter === "3d") return cat === "3d";
     if (state.orderFilter === "web") return cat === "web";
@@ -1533,12 +1729,12 @@ function renderOrders3D() {
     return true;
   });
 
-  const showExpensesToo = state.orderFilter === "all" && state.expenses.length > 0;
+  const showExpensesToo = state.orderFilter === "all" && expenses.length > 0;
   if (!filtered.length && !showExpensesToo) {
     const fil = Number(state.rates3d.filament_eur_kg || 11).toFixed(0);
     box.innerHTML = `
       <div class="empty-card">
-        <h3>${state.orders3d.length ? "Sin pedidos en este filtro" : "Todavía no hay pedidos"}</h3>
+        <h3>${state.orders3d.length ? "Sin registros en este filtro" : "Todavía no hay pedidos"}</h3>
         <p>Apunta pedidos 3D (filamento a ${fil} €/kg, luz, desgaste), ingresos de tu página web o compras de filamento.</p>
       </div>`;
     return;
@@ -1560,22 +1756,31 @@ function renderOrders3D() {
             <span class="order-title">${escapeHtml(o.title)}</span>
             <span class="order-profit ${o.profit < 0 ? "neg" : ""}">${o.profit >= 0 ? "+" : ""}${fmtEur(o.profit)}</span>
           </div>
-          <div class="order-meta">
-            ${catBadge}
-            <span class="ord-badge ${o.status}">${stLabel}</span>
-            ${!o.paid && o.status !== "cancelled" ? `<span class="ord-badge unpaid">Sin cobrar</span>` : ""}
-            ${o.client ? `<span>👤 ${escapeHtml(o.client)}</span>` : ""}
-            ${techMeta}
+          <div class="order-meta" style="justify-content:space-between;align-items:center;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              ${catBadge}
+              <span class="ord-badge ${o.status}">${stLabel}</span>
+              ${!o.paid && o.status !== "cancelled" ? `<span class="ord-badge unpaid">Sin cobrar</span>` : ""}
+              ${o.client ? `<span>👤 ${escapeHtml(o.client)}</span>` : ""}
+              ${techMeta}
+            </div>
+            <button type="button" class="btn-dup-inline" data-dup-ord="${escapeHtml(o.id)}">🔁 Duplicar</button>
           </div>
         </div>`;
     })
     .join("");
 
-  const expHtml = showExpensesToo ? state.expenses.map(renderExpenseCard).join("") : "";
+  const expHtml = showExpensesToo ? expenses.map(renderExpenseCard).join("") : "";
   box.innerHTML = ordersHtml + expHtml;
 
   $$(".order-card[data-ord-id]").forEach((card) =>
     card.addEventListener("click", () => openOrderModal(card.dataset.ordId))
+  );
+  $$("[data-dup-ord]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openOrderModal(btn.dataset.dupOrd, true);
+    })
   );
   bindExpenseDeleteButtons();
 }
@@ -1583,6 +1788,12 @@ function renderOrders3D() {
 function bindExpenseDeleteButtons() {
   $$(".expense-card[data-exp-id]").forEach((card) =>
     card.addEventListener("click", () => openExpenseModal(card.dataset.expId))
+  );
+  $$("[data-dup-exp]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openExpenseModal(btn.dataset.dupExp, true);
+    })
   );
   $$("[data-del-exp]").forEach((btn) =>
     btn.addEventListener("click", async (e) => {
@@ -1645,10 +1856,15 @@ function updateOrderLiveCalc() {
   $(sel).addEventListener("input", updateOrderLiveCalc)
 );
 
-function openOrderModal(orderId = null) {
+function openOrderModal(orderId = null, asDuplicate = false) {
   const existing = orderId ? state.orders3d.find((x) => x.id === orderId) : null;
-  $("#order-modal-title").textContent = existing ? "Editar pedido / ingreso" : "Nuevo pedido / ingreso";
-  $("#ord-id").value = existing ? existing.id : "";
+  const isEdit = Boolean(existing && !asDuplicate);
+  $("#order-modal-title").textContent = asDuplicate
+    ? "🔁 Duplicar pedido / ingreso"
+    : isEdit
+      ? "Editar pedido / ingreso"
+      : "Nuevo pedido / ingreso";
+  $("#ord-id").value = isEdit ? existing.id : "";
   $("#ord-category").value = existing ? (existing.category || "3d") : "3d";
   $("#ord-title").value = existing ? existing.title : "";
   $("#ord-client").value = existing ? existing.client || "" : "";
@@ -1657,31 +1873,113 @@ function openOrderModal(orderId = null) {
   $("#ord-hours").value = existing ? existing.print_hours : 0;
   $("#ord-labor").value = existing ? existing.labor_minutes : 10;
   $("#ord-extra").value = existing ? existing.extra_cost : (state.rates3d.packaging_eur ?? 0.5);
-  $("#ord-status").value = existing ? existing.status : "in_progress";
-  $("#ord-paid").checked = existing ? Boolean(existing.paid) : false;
+  $("#ord-status").value = isEdit ? existing.status : "in_progress";
+  $("#ord-paid").checked = isEdit ? Boolean(existing.paid) : false;
   $("#ord-notes").value = existing ? existing.notes || "" : "";
-  $("#btn-ord-delete").classList.toggle("hidden", !existing);
+  $("#btn-ord-duplicate").classList.toggle("hidden", !isEdit);
+  $("#btn-ord-delete").classList.toggle("hidden", !isEdit);
   syncOrderCategoryFields();
   openModal("order-modal");
 }
 
 $("#btn-new-order").addEventListener("click", () => openOrderModal(null));
 $("#order-back").addEventListener("click", () => closeModal("order-modal"));
+$("#btn-ord-duplicate").addEventListener("click", () => {
+  const id = $("#ord-id").value.trim();
+  if (id) openOrderModal(id, true);
+});
 
-function openExpenseModal(expId = null) {
+function openExpenseModal(expId = null, asDuplicate = false) {
   const existing = expId ? state.expenses.find((x) => x.id === expId) : null;
-  $("#expense-modal-title").textContent = existing ? "🧵 Editar gasto" : "🧵 Nuevo gasto (filamento / material)";
-  $("#exp-id").value = existing ? existing.id : "";
+  const isEdit = Boolean(existing && !asDuplicate);
+  $("#expense-modal-title").textContent = asDuplicate
+    ? "🔁 Duplicar gasto"
+    : isEdit
+      ? "🧵 Editar gasto"
+      : "🧵 Nuevo gasto (filamento / material)";
+  $("#exp-id").value = isEdit ? existing.id : "";
   $("#exp-title").value = existing ? existing.title : "";
   $("#exp-amount").value = existing ? existing.amount : "";
   $("#exp-grams").value = existing ? (existing.grams || "") : "";
   $("#exp-notes").value = existing ? (existing.notes || "") : "";
-  $("#btn-exp-delete").classList.toggle("hidden", !existing);
+  $("#exp-scan-box").classList.toggle("hidden", isEdit);
+  $("#exp-scan-results").classList.add("hidden");
+  $("#exp-scan-results").innerHTML = "";
+  state.scannedExpenses = [];
+  $("#btn-exp-duplicate").classList.toggle("hidden", !isEdit);
+  $("#btn-exp-delete").classList.toggle("hidden", !isEdit);
   openModal("expense-modal");
 }
 
 $("#btn-new-expense").addEventListener("click", () => openExpenseModal(null));
 $("#expense-back").addEventListener("click", () => closeModal("expense-modal"));
+$("#btn-exp-duplicate").addEventListener("click", () => {
+  const id = $("#exp-id").value.trim();
+  if (id) openExpenseModal(id, true);
+});
+
+$("#btn-scan-expense").addEventListener("click", () => $("#exp-scan-file").click());
+
+$("#exp-scan-file").addEventListener("change", async () => {
+  const file = $("#exp-scan-file").files?.[0];
+  if (!file) return;
+  const btn = $("#btn-scan-expense");
+  const resBox = $("#exp-scan-results");
+  btn.disabled = true;
+  btn.textContent = "✨ Leyendo captura con IA...";
+  try {
+    const compressed = await compressImageForAI(file, 1600);
+    const fd = new FormData();
+    fd.append("photo", compressed, "invoice.jpg");
+    const data = await api("ai/scan-expenses", { method: "POST", body: fd });
+    const items = (data.ok && data.result && Array.isArray(data.result.items)) ? data.result.items : [];
+    if (!items.length) {
+      showToast(data.error || "No se detectaron gastos en la captura", 4000);
+      return;
+    }
+    state.scannedExpenses = items;
+    resBox.innerHTML =
+      items
+        .map(
+          (it, idx) => `
+          <label class="scan-item-row">
+            <input type="checkbox" class="scan-exp-chk" data-idx="${idx}" checked />
+            <div class="scan-item-info">
+              <div class="scan-item-title">${escapeHtml(it.title)}</div>
+              <div class="scan-item-sub">${fmtEur(it.amount)}${it.grams ? ` · ${it.grams}g` : ""}${it.notes ? ` · ${escapeHtml(it.notes)}` : ""}</div>
+            </div>
+          </label>`
+        )
+        .join("") +
+      `<button id="btn-save-scanned-exp" type="button" class="btn btn-primary btn-full">Guardar ${items.length} gasto(s) detectados ✓</button>`;
+    resBox.classList.remove("hidden");
+    $("#btn-save-scanned-exp").addEventListener("click", async () => {
+      const selected = $$(".scan-exp-chk:checked").map((c) => state.scannedExpenses[Number(c.dataset.idx)]).filter(Boolean);
+      if (!selected.length) return showToast("Marca al menos un gasto");
+      const saveBtn = $("#btn-save-scanned-exp");
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Guardando...";
+      const r = await api("expenses/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: selected }),
+      });
+      if (r.ok) {
+        closeModal("expense-modal");
+        showToast(`${r.added} gasto(s) guardados de golpe ✓`);
+        loadOrders3D();
+      } else {
+        showToast(r.error || "Error guardando gastos");
+        saveBtn.disabled = false;
+      }
+    });
+    showToast(`${items.length} bobina(s)/gasto(s) detectados ✨`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📸 Escanear captura / factura con IA";
+    $("#exp-scan-file").value = "";
+  }
+});
 
 $("#btn-exp-delete").addEventListener("click", async () => {
   const id = $("#exp-id").value.trim();

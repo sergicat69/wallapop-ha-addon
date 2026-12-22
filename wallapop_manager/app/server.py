@@ -957,7 +957,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.1.1",
+            "version": "2.2.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1789,6 +1789,73 @@ async def api_expense_delete(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+async def api_expense_batch(request: Request) -> JSONResponse:
+    body = await request.json()
+    items = body.get("items") or []
+    if not isinstance(items, list) or not items:
+        return JSONResponse({"ok": False, "error": "No hay gastos para guardar."}, status_code=400)
+
+    def _run():
+        data = _load_orders_3d()
+        now_ms = int(time.time() * 1000)
+        expenses = data.setdefault("expenses", [])
+        added = 0
+        for idx, it in enumerate(items[:50]):
+            title = str(it.get("title") or "").strip()
+            if not title:
+                continue
+            expenses.append(
+                {
+                    "id": secrets.token_hex(6),
+                    "title": title,
+                    "amount": round(max(0.0, float(it.get("amount") or 0)), 2),
+                    "grams": max(0.0, float(it.get("grams") or 0)),
+                    "notes": str(it.get("notes") or "").strip(),
+                    "created_at": now_ms + idx,
+                    "updated_at": now_ms + idx,
+                }
+            )
+            added += 1
+        _save_orders_3d(data)
+        return {"ok": True, "added": added}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_ai_scan_expenses(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("photo")
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Adjunta una captura o foto de factura."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+    mime = getattr(upload, "content_type", None) or "image/jpeg"
+    b64 = base64.b64encode(raw).decode("ascii")
+
+    prompt = (
+        "Analiza esta captura de pedido, ticket o factura (por ejemplo de Bambu Lab, Amazon o tienda de impresión 3D).\n"
+        "Extrae CADA producto o gasto que aparezca en la imagen.\n"
+        "REGLAS IMPORTANTES:\n"
+        "- Usa SIEMPRE el precio FINAL pagado (el precio rebajado / oferta combinada, por ejemplo 10.77), NUNCA el precio tachado original.\n"
+        "- Si hay cantidad > 1 (ej. x2), incluye '(x2)' en el título y multiplica el importe y los gramos por esa cantidad.\n"
+        "- Para filamentos, combina tipo + color + código si sale, ej: 'PLA Basic Marrón cacao (10802)' o 'PLA Matte Azul Marino (11600)'.\n"
+        "- Convierte 1 kg a 1000 en 'grams' (si no aplica peso en gramos, pon 0).\n"
+        "- En 'notes' pon la marca/tienda si se deduce (ej. 'Bambu Lab', 'Amazon', 'Sunlu') o vacío.\n\n"
+        "Devuelve EXCLUSIVAMENTE un objeto JSON con la clave 'items', que sea una lista de objetos con:\n"
+        "- title: string\n"
+        "- amount: number (con 2 decimales, ej. 10.77)\n"
+        "- grams: number (entero en gramos, ej. 1000)\n"
+        "- notes: string\n"
+    )
+    parts = [
+        {"inline_data": {"mime_type": mime, "data": b64}},
+        {"text": prompt},
+    ]
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, parts, True)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_orders_3d_rates(request: Request) -> JSONResponse:
     body = await request.json()
 
@@ -2134,6 +2201,93 @@ async def api_item_action(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_republish_item(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    def _run():
+        tmp_dir = Path(tempfile.mkdtemp(prefix="wp_repub_"))
+        try:
+            client = _get_client()
+            it = client.item(item_id, authed=True)
+            title = str(body.get("title") or getattr(it, "title", "") or "").strip()[:50]
+            description = str(body.get("description") if body.get("description") is not None else (getattr(it, "description", "") or "")).strip()
+            price_val = float(body.get("price") if body.get("price") not in (None, "") else (getattr(it, "price", 0) or 0))
+            cat_id = str(getattr(it, "category_id", None) or "10088")
+            condition = str(getattr(it, "condition", None) or "good")
+            raw_data = getattr(it, "raw", None) or {}
+            shipping_info = raw_data.get("shipping") if isinstance(raw_data, dict) else {}
+            shipping_allowed = bool(shipping_info.get("user_allows_shipping", True)) if isinstance(shipping_info, dict) else True
+
+            # Extract highest-res image URLs
+            img_urls: list[str] = []
+            for img in (getattr(it, "images", None) or [])[:10]:
+                if isinstance(img, str) and img.startswith("http"):
+                    img_urls.append(img)
+                elif isinstance(img, dict):
+                    urls_dict = img.get("urls") if isinstance(img.get("urls"), dict) else img
+                    u = (
+                        urls_dict.get("original")
+                        or urls_dict.get("xlarge")
+                        or urls_dict.get("large")
+                        or urls_dict.get("medium")
+                        or ""
+                    )
+                    if u:
+                        img_urls.append(str(u))
+
+            if not img_urls:
+                return {"ok": False, "error": "No se encontraron fotos en el anuncio original."}, 400
+
+            photo_paths: list[str] = []
+            for idx, u in enumerate(img_urls):
+                req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    raw_img = resp.read()
+                if raw_img:
+                    dest = tmp_dir / f"repub_{idx}.jpg"
+                    dest.write_bytes(raw_img)
+                    photo_paths.append(str(dest))
+
+            if not photo_paths:
+                return {"ok": False, "error": "No se pudieron descargar las fotos para resubir."}, 400
+
+            # Publish NEW listing first so we NEVER lose the ad if publish fails
+            pub_resp = client.publish(
+                photo_paths=photo_paths,
+                title=title,
+                price=price_val,
+                category_leaf_id=cat_id,
+                condition=condition,
+                description=description,
+                max_weight_kg=1,
+                shipping_allowed=shipping_allowed,
+            )
+            if not pub_resp.ok:
+                return {
+                    "ok": False,
+                    "error": f"No se pudo crear el anuncio nuevo (el antiguo NO se ha borrado): {pub_resp.error_reason or pub_resp.status}",
+                }, 400
+
+            # New listing is live -> now delete old listing
+            del_resp = client.delete_item(item_id)
+            return {
+                "ok": True,
+                "old_deleted": bool(del_resp.ok),
+                "message": "¡Anuncio resubido arriba del todo! 🚀" if del_resp.ok else "Anuncio nuevo publicado (borra el antiguo manualmente si sigue apareciendo).",
+            }, 200
+        except Exception as exc:
+            return {"ok": False, "error": f"Error resubiendo anuncio: {exc}"}, 500
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
 async def api_categories(request: Request) -> JSONResponse:
     def _run():
         try:
@@ -2245,8 +2399,10 @@ routes = [
     Route("/api/orders3d/{order_id}", api_orders_3d_save, methods=["PUT"]),
     Route("/api/orders3d/{order_id}", api_orders_3d_delete, methods=["DELETE"]),
     Route("/api/expenses", api_expense_save, methods=["POST"]),
+    Route("/api/expenses/batch", api_expense_batch, methods=["POST"]),
     Route("/api/expenses/{exp_id}", api_expense_save, methods=["PUT"]),
     Route("/api/expenses/{exp_id}", api_expense_delete, methods=["DELETE"]),
+    Route("/api/ai/scan-expenses", api_ai_scan_expenses, methods=["POST"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),
@@ -2258,6 +2414,7 @@ routes = [
     Route("/api/items/publish", api_publish_item, methods=["POST"]),
     Route("/api/items/{item_id}", api_edit_item, methods=["PUT"]),
     Route("/api/items/{item_id}/action", api_item_action, methods=["POST"]),
+    Route("/api/items/{item_id}/republish", api_republish_item, methods=["POST"]),
     Route("/api/categories", api_categories),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
 ]
