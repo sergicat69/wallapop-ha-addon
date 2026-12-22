@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 2.4.1
+- **👁️❤️ Visitas, favoritos y fechas reales en Anuncios:** ahora se consultan en paralelo las métricas reales de cada anuncio (`counters` y `modified_date` de Wallapop) con caché de 10 minutos, activando de verdad el diagnóstico (`🩺 Diagnóstico`), el filtro `🚀 Resubir (>20d)` y la auto-resubida diaria.
+- **✅ Fix `Error de Wallapop (HTTP 400)` al guardar anuncios:** se respeta el límite de **640 caracteres** de descripción (y 50 en título) en la UI, backend y prompts de IA, y ahora se muestra el mensaje exacto de Wallapop si algún campo falla.
+
 ## 2.4.0
 - **💼 Panel Empresarial (`💼 Negocio` en el Dashboard):** 4 pestañas nuevas: **📦 Ventas** (ventas reales de Wallapop en curso/completadas con botón para pasarlas al Dashboard), **📊 Trimestres** (T1–T4 con ingresos 3D, Web, gastos y neto), **👥 Clientes (CRM)** (clientes recurrentes y total gastado) y **⭐ Reputación** (media de estrellas, ventas y últimas reseñas).
 - **📉 Barra de Punto de Equilibrio (Break-even):** muestra en el Dashboard cuánto te falta (o si ya has cubierto el 100%) para amortizar los gastos en bobinas y material.

@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -385,11 +386,53 @@ def _json_from_resp(resp: Any) -> dict[str, Any]:
     ok = bool(getattr(resp, "ok", False))
     status = int(getattr(resp, "status", 200 if ok else 400))
     data = getattr(resp, "data", None)
-    err = getattr(resp, "error_reason", "") or ("" if ok else f"Error de Wallapop (HTTP {status})")
+    err = getattr(resp, "error_reason", "") or ""
+    if not ok and not err:
+        detail = ""
+        if isinstance(data, dict):
+            detail = (
+                str(data.get("error_message") or data.get("message") or data.get("detail") or "").strip()
+            )
+            if not detail and isinstance(data.get("errors"), list) and data["errors"]:
+                detail = "; ".join(str(e) for e in data["errors"][:3])
+            if not detail and data:
+                detail = str(data)[:180]
+        elif data:
+            detail = str(data)[:180]
+        err = f"Error de Wallapop (HTTP {status})" + (f": {detail}" if detail else "")
     res = {"ok": ok, "status": status, "data": data}
     if not ok:
         res["error"] = err
     return res
+
+
+_ITEM_METRICS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_ITEM_METRICS_TTL = 600.0  # 10 min cache
+
+
+def _fetch_item_metrics_sync(client: Wallapop, item_id: str) -> dict[str, Any]:
+    now = time.time()
+    cached = _ITEM_METRICS_CACHE.get(item_id)
+    if cached and (now - cached[0]) < _ITEM_METRICS_TTL:
+        return cached[1]
+    out = {"views": 0, "favorites": 0, "conversations": 0, "created_at_ms": 0, "age_days": None}
+    try:
+        resp = client._request("GET", f"/items/{item_id}")
+        if resp.ok and isinstance(resp.data, dict):
+            d = resp.data
+            counters = d.get("counters") or {}
+            if isinstance(counters, dict):
+                out["views"] = int(counters.get("views") or 0)
+                out["favorites"] = int(counters.get("favorites") or 0)
+                out["conversations"] = int(counters.get("conversations") or 0)
+            raw_date = d.get("modified_date") or d.get("created_at") or 0
+            ms, age_days = _parse_created_at_ms(raw_date)
+            out["created_at_ms"] = ms
+            out["age_days"] = age_days
+            _ITEM_METRICS_CACHE[item_id] = (now, out)
+    except Exception:
+        pass
+    return out
 
 
 def _extract_user_hash(client: Wallapop) -> str | None:
@@ -906,7 +949,7 @@ def _republish_item_sync(
                 "- Incluye sinónimos naturales de búsqueda en la descripción y un cierre cercano indicando envío rápido o recogida en mano.\n"
                 "Devuelve EXCLUSIVAMENTE JSON con:\n"
                 "- title: título SEO optimizado en español (MÁXIMO 48 caracteres)\n"
-                "- description: descripción mejorada y persuasiva en español\n\n"
+                "- description: descripción mejorada y persuasiva en español (MÁXIMO 580 caracteres)\n\n"
                 f"Título actual: {title}\n"
                 f"Precio actual: {price_val} €\n"
                 f"Descripción actual: {description}\n"
@@ -954,11 +997,11 @@ def _republish_item_sync(
 
         pub_resp = client.publish(
             photo_paths=photo_paths,
-            title=title,
+            title=title[:50],
             price=price_val,
             category_leaf_id=cat_id,
             condition=condition,
-            description=description,
+            description=description[:640],
             max_weight_kg=1,
             shipping_allowed=shipping_allowed,
         )
@@ -968,6 +1011,7 @@ def _republish_item_sync(
                 "error": f"No se pudo crear el anuncio nuevo (el antiguo NO se ha borrado): {pub_resp.error_reason or pub_resp.status}",
             }, 400
 
+        _ITEM_METRICS_CACHE.pop(item_id, None)
         del_resp = client.delete_item(item_id)
         return {
             "ok": True,
@@ -1022,6 +1066,9 @@ def _run_auto_republish_once_sync(force: bool = False) -> dict[str, Any]:
             if getattr(it, "sold", False) or getattr(it, "reserved", False):
                 continue
             ms, age_days = _parse_created_at_ms(getattr(it, "created_at", ""))
+            if age_days is None:
+                m = _fetch_item_metrics_sync(client, str(getattr(it, "id", None) or getattr(it, "item_id", "")))
+                ms, age_days = m.get("created_at_ms", 0), m.get("age_days")
             if age_days is not None and age_days >= cfg["days"]:
                 candidates.append((age_days, ms, it))
         if not candidates:
@@ -1199,7 +1246,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.4.0",
+            "version": "2.4.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1872,7 +1919,7 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
         "(usa EXCLUSIVAMENTE IDs numéricos de esa lista).\n"
         "Devuelve EXCLUSIVAMENTE un objeto JSON con estas claves exactas:\n"
         "- title: título atractivo y claro en español (MÁXIMO 48 caracteres)\n"
-        "- description: descripción completa, cuidada y muy vendedora para Wallapop España, usando saltos de línea e iconos/emojis de forma limpia y ordenada (sin exagerar). Estructura recomendada:\n"
+        "- description: descripción completa, cuidada y muy vendedora para Wallapop España (MÁXIMO 580 caracteres en total), usando saltos de línea e iconos/emojis de forma limpia y ordenada (sin exagerar). Estructura recomendada:\n"
         "  1) Frase inicial llamativa describiendo el producto.\n"
         "  2) Lista con iconos (✨, 🎨, ✅, 📦) con detalles visibles (diseño, materiales/colores, usos ideales, estado).\n"
         "  3) Cierre cercano indicando envío rápido o recogida en mano y 'Cualquier duda pregúntame sin compromiso 😊'.\n"
@@ -2352,7 +2399,7 @@ async def api_ai_improve_item(request: Request) -> JSONResponse:
         "- Incluye sinónimos naturales de búsqueda en la descripción y cierre cercano indicando envío rápido o recogida en mano.\n"
         "Devuelve EXCLUSIVAMENTE JSON con:\n"
         "- title: título SEO optimizado en español (MÁXIMO 48 caracteres)\n"
-        "- description: descripción mejorada y persuasiva en español\n\n"
+        "- description: descripción mejorada y persuasiva en español (MÁXIMO 580 caracteres)\n\n"
         f"Título actual: {title}\n"
         f"Precio actual: {price} €\n"
         f"Descripción actual: {description}\n"
@@ -2403,6 +2450,20 @@ async def api_items(request: Request) -> JSONResponse:
                             "favorites": int(getattr(it, "favorites", 0) or 0),
                         }
                     )
+            # Enrich active/reserved items with real views, favorites and modified_date in parallel
+            to_enrich = [i for i in items_out if not i["sold"] and i["id"]]
+            if to_enrich:
+                def _enrich_one(item_dict: dict[str, Any]) -> None:
+                    m = _fetch_item_metrics_sync(client, str(item_dict["id"]))
+                    item_dict["views"] = m["views"]
+                    item_dict["favorites"] = m["favorites"]
+                    if m["created_at_ms"]:
+                        item_dict["created_at_ms"] = m["created_at_ms"]
+                        item_dict["age_days"] = m["age_days"]
+
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    list(pool.map(_enrich_one, to_enrich))
+
             rep_cfg = _auto_republish_cfg()
             diag_count = 0
             for i in items_out:
@@ -2462,14 +2523,16 @@ async def api_edit_item(request: Request) -> JSONResponse:
             client = _get_client()
             kwargs: dict[str, Any] = {}
             if body.get("title") is not None:
-                kwargs["title"] = str(body["title"]).strip()
+                kwargs["title"] = str(body["title"]).strip()[:50]
             if body.get("description") is not None:
-                kwargs["description"] = str(body["description"]).strip()
+                kwargs["description"] = str(body["description"]).strip()[:640]
             if body.get("price") is not None and str(body["price"]).strip() != "":
                 kwargs["price"] = float(body["price"])
             if body.get("condition"):
                 kwargs["condition"] = str(body["condition"])
             resp = client.edit_item(item_id, **kwargs)
+            if resp.ok:
+                _ITEM_METRICS_CACHE.pop(item_id, None)
             return _json_from_resp(resp), (200 if resp.ok else 400)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
@@ -2667,6 +2730,7 @@ async def api_drop_price(request: Request) -> JSONResponse:
                 new_price = max(1.0, round(cur - delta, 2))
             resp = client.edit_item(item_id, price=new_price)
             if resp.ok:
+                _ITEM_METRICS_CACHE.pop(item_id, None)
                 return {"ok": True, "new_price": new_price, "message": f"Precio bajado a {new_price:.2f} € (Wallapop avisará a favoritos ❤️)"}, 200
             return _json_from_resp(resp), 400
         except Exception as exc:

@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.4.0";
+const CLIENT_VERSION = "2.4.1";
 
 const state = {
   orders3d: [],
@@ -1158,7 +1158,7 @@ $("#btn-ai-improve").addEventListener("click", async () => {
     });
     if (data.ok && data.result) {
       if (data.result.title) $("#edit-title").value = data.result.title.slice(0, 50);
-      if (data.result.description) $("#edit-description").value = data.result.description;
+      if (data.result.description) $("#edit-description").value = data.result.description.slice(0, 640);
       showToast("Texto mejorado con IA ✨ Revisa y guarda");
     } else {
       showToast(data.error || "Configura tu clave Gemini en Ajustes", 4000);
