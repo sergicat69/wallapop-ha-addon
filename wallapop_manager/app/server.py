@@ -1555,6 +1555,7 @@ async def _background_watcher() -> None:
     last_metrics_warm = 0.0
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
+        await anyio.to_thread.run_sync(_check_ig_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_weekly_summary_sync)
         await anyio.to_thread.run_sync(_run_auto_republish_once_sync, False)
         if time.time() - last_metrics_warm >= 900:
@@ -1676,7 +1677,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.7.0",
+            "version": "2.8.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -3713,6 +3714,127 @@ async def api_publish_item(request: Request) -> JSONResponse:
 
 IG_TMP_DIR = Path(tempfile.gettempdir()) / "wp_ig_pub"
 IG_TMP_DIR.mkdir(parents=True, exist_ok=True)
+IG_SCHEDULED_DIR = DATA_DIR / "ig_scheduled"
+IG_SCHEDULED_INDEX = IG_SCHEDULED_DIR / "jobs.json"
+
+
+def _load_ig_scheduled() -> list[dict[str, Any]]:
+    try:
+        if IG_SCHEDULED_INDEX.exists():
+            d = json.loads(IG_SCHEDULED_INDEX.read_text(encoding="utf-8"))
+            if isinstance(d, list):
+                return d
+    except Exception:
+        pass
+    return []
+
+
+def _save_ig_scheduled(jobs: list[dict[str, Any]]) -> None:
+    IG_SCHEDULED_DIR.mkdir(parents=True, exist_ok=True)
+    IG_SCHEDULED_INDEX.write_text(json.dumps(jobs[-40:], indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _publish_ig_bytes_sync(raw_bytes: bytes, caption: str, fmt: str = "feed") -> tuple[dict[str, Any], int]:
+    st = _load_settings()
+    tok = str(st.get("ig_access_token") or "").strip()
+    ig_id = str(st.get("ig_account_id") or "").strip()
+    base_url = str(st.get("ig_public_base_url") or "https://wallapop.crgstudio.es").rstrip("/")
+    if not tok or not ig_id:
+        return {
+            "ok": False,
+            "error": "Configura primero tu Token de Meta e ID de Instagram en Ajustes → 📱 Instagram automático.",
+        }, 400
+
+    _cleanup_old_ig_tmp()
+    token = secrets.token_hex(16)
+    img_path = IG_TMP_DIR / f"{token}.jpg"
+    try:
+        try:
+            from PIL import Image
+
+            im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=92)
+            raw_bytes = buf.getvalue()
+        except Exception:
+            pass
+        img_path.write_bytes(raw_bytes)
+        image_url = f"{base_url}/public/ig/{token}.jpg"
+
+        form: dict[str, str] = {"image_url": image_url, "access_token": tok}
+        if fmt == "story":
+            form["media_type"] = "STORIES"
+        else:
+            form["caption"] = caption
+        ok1, d1, err1 = _meta_graph_req(f"https://graph.facebook.com/v21.0/{ig_id}/media", form)
+        if not ok1 or not d1.get("id"):
+            return {"ok": False, "error": err1 or "Meta no devolvió creation_id."}, 400
+        creation_id = str(d1["id"])
+
+        for _ in range(6):
+            time.sleep(2.0)
+            q_st = urllib.parse.urlencode({"fields": "status_code", "access_token": tok})
+            ok_s, ds, _ = _meta_graph_req(f"https://graph.facebook.com/v21.0/{creation_id}?{q_st}")
+            sc = str(ds.get("status_code") or "").upper() if ok_s else ""
+            if sc == "FINISHED":
+                break
+            if sc == "ERROR":
+                return {"ok": False, "error": "Meta devolvió ERROR al procesar la imagen."}, 400
+
+        ok2, d2, err2 = _meta_graph_req(
+            f"https://graph.facebook.com/v21.0/{ig_id}/media_publish",
+            {"creation_id": creation_id, "access_token": tok},
+        )
+        if not ok2 or not d2.get("id"):
+            return {"ok": False, "error": err2 or "No se pudo publicar en Instagram."}, 400
+        return {
+            "ok": True,
+            "media_id": str(d2["id"]),
+            "message": "¡Publicado automáticamente en tu Instagram! 🚀📱",
+        }, 200
+    finally:
+        try:
+            img_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _check_ig_scheduled_jobs_sync() -> None:
+    jobs = _load_ig_scheduled()
+    if not jobs:
+        return
+    now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    changed = False
+    for job in jobs:
+        if job.get("status") != "pending":
+            continue
+        pub_at = str(job.get("publish_at") or "")
+        if not pub_at or pub_at > now_iso:
+            continue
+        img_file = IG_SCHEDULED_DIR / f"{job['id']}.jpg"
+        if not img_file.exists():
+            job["status"] = "failed"
+            job["result_message"] = "Archivo de imagen no encontrado"
+            changed = True
+            continue
+        res, _ = _publish_ig_bytes_sync(
+            img_file.read_bytes(),
+            str(job.get("caption") or ""),
+            str(job.get("format") or "feed"),
+        )
+        ok = bool(res.get("ok"))
+        job["status"] = "published" if ok else "failed"
+        job["result_message"] = res.get("message") or res.get("error") or ""
+        job["executed_at"] = int(time.time() * 1000)
+        if ok:
+            img_file.unlink(missing_ok=True)
+            _notify_all_sync(
+                "📱 Publicado en Instagram",
+                f"{'Story' if job.get('format') == 'story' else 'Post'}: «{job.get('title') or 'FabricadoEn3D'}» ya está en tu perfil.",
+            )
+        changed = True
+    if changed:
+        _save_ig_scheduled(jobs)
 
 
 def _cleanup_old_ig_tmp() -> None:
@@ -3815,69 +3937,103 @@ async def api_instagram_publish(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Genera primero una foto para publicar."}, status_code=400)
 
     def _run():
-        st = _load_settings()
-        tok = str(st.get("ig_access_token") or "").strip()
-        ig_id = str(st.get("ig_account_id") or "").strip()
-        base_url = str(st.get("ig_public_base_url") or "https://wallapop.crgstudio.es").rstrip("/")
-        if not tok or not ig_id:
-            return {
-                "ok": False,
-                "error": "Configura primero tu Token de Meta e ID de Instagram en Ajustes → 📱 Instagram automático.",
-            }, 400
+        return _publish_ig_bytes_sync(base64.b64decode(image_b64), caption, fmt)
 
-        _cleanup_old_ig_tmp()
-        token = secrets.token_hex(16)
-        img_path = IG_TMP_DIR / f"{token}.jpg"
-        try:
-            raw_bytes = base64.b64decode(image_b64)
-            try:
-                from PIL import Image
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
 
-                im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-                buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=92)
-                raw_bytes = buf.getvalue()
-            except Exception:
-                pass
-            img_path.write_bytes(raw_bytes)
-            image_url = f"{base_url}/public/ig/{token}.jpg"
 
-            form: dict[str, str] = {"image_url": image_url, "access_token": tok}
-            if fmt == "story":
-                form["media_type"] = "STORIES"
-            else:
-                form["caption"] = caption
-            ok1, d1, err1 = _meta_graph_req(f"https://graph.facebook.com/v21.0/{ig_id}/media", form)
-            if not ok1 or not d1.get("id"):
-                return {"ok": False, "error": err1 or "Meta no devolvió creation_id."}, 400
-            creation_id = str(d1["id"])
+async def api_instagram_best_time(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title") or "producto 3D").strip()
+    fmt = str(body.get("format") or "feed").strip().lower()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+    prompt = (
+        f"Fecha y hora actual en España: {now_str}.\n"
+        f"Quiero programar un {'Story' if fmt == 'story' else 'Post de Feed'} en Instagram España (@fabricadoen3d.es) sobre: '{title}'.\n"
+        "Recomienda la MEJOR fecha y hora futura (en las próximas 2 a 48 horas, en horario de España) "
+        "cuando mayor alcance e interacción tiene contenido de impresión 3D, decoración y regalos originales en Instagram.\n"
+        "Devuelve EXCLUSIVAMENTE un JSON con:\n"
+        "- publish_at: string en formato exacto 'YYYY-MM-DDTHH:MM' (debe ser posterior a la hora actual)\n"
+        "- reason: explicación breve en español (1 frase) de por qué es la mejor hora.\n"
+    )
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, [{"text": prompt}], True)
+    return JSONResponse(payload, status_code=status)
 
-            for _ in range(6):
-                time.sleep(2.0)
-                q_st = urllib.parse.urlencode({"fields": "status_code", "access_token": tok})
-                ok_s, ds, _ = _meta_graph_req(f"https://graph.facebook.com/v21.0/{creation_id}?{q_st}")
-                sc = str(ds.get("status_code") or "").upper() if ok_s else ""
-                if sc == "FINISHED":
-                    break
-                if sc == "ERROR":
-                    return {"ok": False, "error": "Meta devolvió ERROR al procesar la imagen."}, 400
 
-            ok2, d2, err2 = _meta_graph_req(
-                f"https://graph.facebook.com/v21.0/{ig_id}/media_publish",
-                {"creation_id": creation_id, "access_token": tok},
-            )
-            if not ok2 or not d2.get("id"):
-                return {"ok": False, "error": err2 or "No se pudo publicar en Instagram."}, 400
-            return {
-                "ok": True,
-                "media_id": str(d2["id"]),
-                "message": "¡Publicado automáticamente en tu Instagram! 🚀📱",
-            }, 200
-        finally:
-            try:
-                img_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+async def api_instagram_scheduled_list(request: Request) -> JSONResponse:
+    jobs = await anyio.to_thread.run_sync(_load_ig_scheduled)
+    return JSONResponse({"ok": True, "jobs": list(reversed(jobs))})
+
+
+async def api_instagram_scheduled_create(request: Request) -> JSONResponse:
+    body = await request.json()
+    image_b64 = str(body.get("image_b64") or "").strip()
+    caption = str(body.get("caption") or "").strip()
+    fmt = str(body.get("format") or "feed").strip().lower()
+    title = str(body.get("title") or "Post Instagram").strip()
+    publish_at = str(body.get("publish_at") or "").strip()[:16]
+    if not image_b64 or not publish_at:
+        return JSONResponse({"ok": False, "error": "Falta la foto o la fecha/hora de publicación."}, status_code=400)
+
+    def _run():
+        IG_SCHEDULED_DIR.mkdir(parents=True, exist_ok=True)
+        jid = secrets.token_hex(6)
+        raw_bytes = base64.b64decode(image_b64)
+        (IG_SCHEDULED_DIR / f"{jid}.jpg").write_bytes(raw_bytes)
+        jobs = _load_ig_scheduled()
+        job = {
+            "id": jid,
+            "title": title,
+            "format": fmt,
+            "caption": caption,
+            "publish_at": publish_at,
+            "status": "pending",
+            "created_at": int(time.time() * 1000),
+        }
+        jobs.append(job)
+        _save_ig_scheduled(jobs)
+        return {"ok": True, "job": job, "publish_at": publish_at}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_instagram_scheduled_delete(request: Request) -> JSONResponse:
+    jid = request.path_params["job_id"]
+
+    def _run():
+        jobs = [j for j in _load_ig_scheduled() if j.get("id") != jid]
+        _save_ig_scheduled(jobs)
+        (IG_SCHEDULED_DIR / f"{jid}.jpg").unlink(missing_ok=True)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
+
+
+async def api_instagram_scheduled_run(request: Request) -> JSONResponse:
+    jid = request.path_params["job_id"]
+
+    def _run():
+        jobs = _load_ig_scheduled()
+        for job in jobs:
+            if job.get("id") == jid:
+                img_file = IG_SCHEDULED_DIR / f"{jid}.jpg"
+                if not img_file.exists():
+                    return {"ok": False, "error": "Imagen no encontrada"}, 404
+                res, st = _publish_ig_bytes_sync(
+                    img_file.read_bytes(),
+                    str(job.get("caption") or ""),
+                    str(job.get("format") or "feed"),
+                )
+                ok = bool(res.get("ok"))
+                job["status"] = "published" if ok else "failed"
+                job["result_message"] = res.get("message") or res.get("error") or ""
+                job["executed_at"] = int(time.time() * 1000)
+                if ok:
+                    img_file.unlink(missing_ok=True)
+                _save_ig_scheduled(jobs)
+                return res, st
+        return {"ok": False, "error": "Publicación programada no encontrada"}, 404
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
@@ -3932,6 +4088,11 @@ routes = [
     Route("/api/ai/instagram-post", api_ai_instagram_post, methods=["POST"]),
     Route("/api/instagram/detect", api_instagram_detect, methods=["POST"]),
     Route("/api/instagram/publish", api_instagram_publish, methods=["POST"]),
+    Route("/api/instagram/best-time", api_instagram_best_time, methods=["POST"]),
+    Route("/api/instagram/scheduled", api_instagram_scheduled_list),
+    Route("/api/instagram/scheduled", api_instagram_scheduled_create, methods=["POST"]),
+    Route("/api/instagram/scheduled/{job_id}", api_instagram_scheduled_delete, methods=["DELETE"]),
+    Route("/api/instagram/scheduled/{job_id}/run", api_instagram_scheduled_run, methods=["POST"]),
     Route("/api/ai/usage/reset", api_ai_usage_reset, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),

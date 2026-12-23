@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 2.8.0
+- **🖼️ Ordenar fotos y elegir portada (`◀ ⭐ ▶`):** tanto en *Editar anuncio* como en *Publicar*, cada foto muestra su número (`⭐ #1 Portada`, `#2`, `#3`...) y botones claros para moverla a izquierda/derecha o ponerla de portada al instante.
+- **📅 Programar Posts y Stories en Instagram con ✨ Mejor hora IA:** elige fecha/hora o deja que la IA elija la mejor hora de alcance en Instagram España; tu Raspberry Pi lo publica automáticamente 24/7 y te avisa con notificación push.
+
 ## 2.7.0
 - **🚀 Publicación 100 % automática en Instagram (Meta Graph API):** configura tu Token de Meta en *Ajustes → 📱 Instagram automático*, pulsa **🔍 Detectar mi cuenta** y ya podrás publicar **Posts de Feed y Stories** directamente desde tu Raspberry Pi en 1 toque sin abrir Instagram.
 

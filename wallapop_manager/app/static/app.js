@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.7.0";
+const CLIENT_VERSION = "2.8.0";
 
 const state = {
   orders3d: [],
@@ -1234,6 +1234,26 @@ async function loadEditPhotos(itemId) {
   }
 }
 
+async function saveEditPhotosOrder(newArr, toastMsg = "Orden de fotos guardado ✓") {
+  if (!state.activeItem) return;
+  const nextIds = newArr.map((x) => x.id).filter(Boolean);
+  if (!nextIds.length) return;
+  showToast("Actualizando fotos en Wallapop...");
+  const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ picture_ids: nextIds }),
+  });
+  if (res.ok) {
+    state.editPhotos = res.photos || newArr;
+    renderEditPhotos();
+    showToast(toastMsg);
+    loadItems({ silent: true, force: true });
+  } else {
+    showToast(res.error || "No se pudo actualizar el orden", 4000);
+  }
+}
+
 function renderEditPhotos() {
   const box = $("#edit-photos-grid");
   if (!box) return;
@@ -1241,13 +1261,25 @@ function renderEditPhotos() {
     box.innerHTML = `<div class="muted small">Cargando fotos...</div>`;
     return;
   }
+  const n = state.editPhotos.length;
   box.innerHTML = state.editPhotos
     .map(
       (p, idx) => `
-      <div class="photo-thumb-wrap ${idx === 0 ? "cover" : ""}" data-ep-idx="${idx}" title="${idx === 0 ? "Portada actual" : "Toca para poner de portada"}">
-        <img src="${escapeHtml(p.url)}" alt="" />
-        ${state.editPhotos.length > 1 && p.id ? `<button type="button" class="photo-del-btn" data-ep-del="${idx}" title="Quitar foto">✕</button>` : ""}
-        ${idx === 0 ? `<span class="photo-badge">⭐ Portada</span>` : ""}
+      <div class="photo-card-item">
+        <div class="photo-thumb-wrap ${idx === 0 ? "cover" : ""}" data-ep-star="${idx}" title="${idx === 0 ? "Portada actual" : "Toca para poner de portada"}">
+          <img src="${escapeHtml(p.url)}" alt="" />
+          ${n > 1 && p.id ? `<button type="button" class="photo-del-btn" data-ep-del="${idx}" title="Quitar foto">✕</button>` : ""}
+          <span class="photo-badge">${idx === 0 ? "⭐ #1 Portada" : `#${idx + 1}`}</span>
+        </div>
+        ${
+          n > 1 && p.id
+            ? `<div class="photo-order-bar">
+                 <button type="button" class="photo-ord-btn" data-ep-move="${idx}" data-dir="-1" ${idx === 0 ? "disabled" : ""} title="Mover izquierda">◀</button>
+                 <button type="button" class="photo-ord-btn star" data-ep-star="${idx}" ${idx === 0 ? "disabled" : ""} title="Poner de portada">⭐</button>
+                 <button type="button" class="photo-ord-btn" data-ep-move="${idx}" data-dir="1" ${idx === n - 1 ? "disabled" : ""} title="Mover derecha">▶</button>
+               </div>`
+            : ""
+        }
       </div>`
     )
     .join("");
@@ -1257,44 +1289,30 @@ function renderEditPhotos() {
       if (!state.activeItem || state.editPhotos.length <= 1) return;
       if (!confirm("¿Quitar esta foto del anuncio en Wallapop?")) return;
       const idx = Number(btn.dataset.epDel);
-      const nextIds = state.editPhotos.filter((_, i) => i !== idx).map((x) => x.id).filter(Boolean);
-      const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ picture_ids: nextIds }),
-      });
-      if (res.ok) {
-        state.editPhotos = res.photos || state.editPhotos.filter((_, i) => i !== idx);
-        renderEditPhotos();
-        showToast("Foto eliminada ✓");
-        loadItems({ silent: true, force: true });
-      } else {
-        showToast(res.error || "No se pudo quitar la foto", 4000);
-      }
+      await saveEditPhotosOrder(state.editPhotos.filter((_, i) => i !== idx), "Foto eliminada ✓");
     })
   );
-  $$("[data-ep-idx]").forEach((el) =>
-    el.addEventListener("click", async () => {
-      const idx = Number(el.dataset.epIdx);
+  $$("[data-ep-star]").forEach((el) =>
+    el.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.epStar);
       if (!state.activeItem || idx === 0 || !state.editPhotos[idx]?.id) return;
       const copy = [...state.editPhotos];
       const [picked] = copy.splice(idx, 1);
       copy.unshift(picked);
-      const nextIds = copy.map((x) => x.id).filter(Boolean);
-      showToast("Cambiando portada...");
-      const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ picture_ids: nextIds }),
-      });
-      if (res.ok) {
-        state.editPhotos = res.photos || copy;
-        renderEditPhotos();
-        showToast("Portada actualizada ⭐");
-        loadItems({ silent: true, force: true });
-      } else {
-        showToast(res.error || "No se pudo cambiar la portada", 4000);
-      }
+      await saveEditPhotosOrder(copy, "Portada actualizada ⭐");
+    })
+  );
+  $$("[data-ep-move]").forEach((btn) =>
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.epMove);
+      const dir = Number(btn.dataset.dir);
+      const target = idx + dir;
+      if (target < 0 || target >= state.editPhotos.length) return;
+      const copy = [...state.editPhotos];
+      [copy[idx], copy[target]] = [copy[target], copy[idx]];
+      await saveEditPhotosOrder(copy, "Orden de fotos actualizado ✓");
     })
   );
 }
@@ -1556,13 +1574,25 @@ function renderPublishPhotos() {
     box.innerHTML = "";
     return;
   }
+  const n = state.publishPhotos.length;
   box.innerHTML = state.publishPhotos
     .map(
       (p, idx) => `
-      <div class="photo-thumb-wrap ${idx === 0 ? "cover" : ""}" data-photo-idx="${idx}" title="${idx === 0 ? "Portada" : "Toca para poner de portada"}">
-        <img src="${p.url}" alt="" />
-        <button type="button" class="photo-del-btn" data-photo-del="${idx}" title="Quitar">✕</button>
-        ${idx === 0 ? `<span class="photo-badge">⭐ Portada</span>` : p.source === "ai" ? `<span class="photo-badge">🍌 IA</span>` : ""}
+      <div class="photo-card-item">
+        <div class="photo-thumb-wrap ${idx === 0 ? "cover" : ""}" data-photo-star="${idx}" title="${idx === 0 ? "Portada" : "Toca para poner de portada"}">
+          <img src="${p.url}" alt="" />
+          <button type="button" class="photo-del-btn" data-photo-del="${idx}" title="Quitar">✕</button>
+          <span class="photo-badge">${idx === 0 ? "⭐ #1 Portada" : p.source === "ai" ? `🍌 #${idx + 1}` : `#${idx + 1}`}</span>
+        </div>
+        ${
+          n > 1
+            ? `<div class="photo-order-bar">
+                 <button type="button" class="photo-ord-btn" data-photo-move="${idx}" data-dir="-1" ${idx === 0 ? "disabled" : ""}>◀</button>
+                 <button type="button" class="photo-ord-btn star" data-photo-star="${idx}" ${idx === 0 ? "disabled" : ""}>⭐</button>
+                 <button type="button" class="photo-ord-btn" data-photo-move="${idx}" data-dir="1" ${idx === n - 1 ? "disabled" : ""}>▶</button>
+               </div>`
+            : ""
+        }
       </div>`
     )
     .join("");
@@ -1574,15 +1604,26 @@ function renderPublishPhotos() {
       renderPublishPhotos();
     })
   );
-  $$("[data-photo-idx]").forEach((el) =>
-    el.addEventListener("click", () => {
-      const idx = Number(el.dataset.photoIdx);
+  $$("[data-photo-star]").forEach((el) =>
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.photoStar);
       if (idx > 0 && idx < state.publishPhotos.length) {
         const [picked] = state.publishPhotos.splice(idx, 1);
         state.publishPhotos.unshift(picked);
         renderPublishPhotos();
         showToast("Foto puesta como portada ⭐");
       }
+    })
+  );
+  $$("[data-photo-move]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.photoMove);
+      const target = idx + Number(btn.dataset.dir);
+      if (target < 0 || target >= state.publishPhotos.length) return;
+      [state.publishPhotos[idx], state.publishPhotos[target]] = [state.publishPhotos[target], state.publishPhotos[idx]];
+      renderPublishPhotos();
     })
   );
 }
@@ -2941,15 +2982,121 @@ async function renderBusinessTab(tab) {
   }
 }
 
-// --- Instagram Post / Story Generator ---
+// --- Instagram Post / Story Generator & Scheduler ---
+async function loadIgScheduled() {
+  const data = await api("instagram/scheduled");
+  const card = $("#ig-scheduled-card");
+  if (!data.ok || !data.jobs || !data.jobs.length) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+  $("#ig-scheduled-list").innerHTML = data.jobs
+    .map((j) => {
+      const badge =
+        j.status === "pending" ? "⏳ Pendiente" : j.status === "published" ? "✅ Publicado" : "❌ Error";
+      const fmtLbl = j.format === "story" ? "Story" : "Post";
+      return `
+        <div class="log-row">
+          <div><strong>${escapeHtml(badge)}</strong> · ${fmtLbl}: ${escapeHtml(j.title)}</div>
+          <div class="muted">Hora: ${escapeHtml((j.publish_at || "").replace("T", " "))}</div>
+          ${j.result_message ? `<div class="${j.status === "published" ? "log-reply" : "log-warn"}">${escapeHtml(j.result_message)}</div>` : ""}
+          <div class="sched-actions">
+            ${j.status === "pending" ? `<button type="button" class="btn btn-primary" data-ig-run="${escapeHtml(j.id)}">Publicar ya</button>` : ""}
+            <button type="button" class="btn btn-danger" data-ig-del="${escapeHtml(j.id)}">${j.status === "pending" ? "Cancelar" : "Quitar"}</button>
+          </div>
+        </div>`;
+    })
+    .join("");
+  $$("[data-ig-del]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await api(`instagram/scheduled/${encodeURIComponent(b.dataset.igDel)}`, { method: "DELETE" });
+      showToast("Eliminado de la cola de Instagram");
+      loadIgScheduled();
+    })
+  );
+  $$("[data-ig-run]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      b.textContent = "Publicando...";
+      const res = await api(`instagram/scheduled/${encodeURIComponent(b.dataset.igRun)}/run`, { method: "POST" });
+      showToast(res.message || res.error || "Completado", 4500);
+      loadIgScheduled();
+    })
+  );
+}
+
 $("#btn-edit-ig").addEventListener("click", () => {
   if (!state.activeItem) return;
   $("#ig-preview-wrap").classList.add("hidden");
+  $("#ig-schedule-at").value = "";
+  $("#ig-best-time-reason").classList.add("hidden");
   state.igFile = null;
   state.igUrl = "";
+  state.igB64 = "";
   openModal("ig-modal");
+  loadIgScheduled();
 });
 $("#ig-back").addEventListener("click", () => closeModal("ig-modal"));
+
+$("#btn-ig-best-time").addEventListener("click", async () => {
+  const btn = $("#btn-ig-best-time");
+  btn.disabled = true;
+  btn.textContent = "Calculando...";
+  try {
+    const data = await api("instagram/best-time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: $("#edit-title").value || state.activeItem?.title || "producto 3D",
+        format: state.igFormat,
+      }),
+    });
+    if (data.ok && data.result && data.result.publish_at) {
+      $("#ig-schedule-at").value = data.result.publish_at.slice(0, 16);
+      const r = $("#ig-best-time-reason");
+      r.textContent = `✨ ${data.result.reason || "Hora óptima sugerida por IA para Instagram"}`;
+      r.classList.remove("hidden");
+      showToast("Mejor hora para Instagram sugerida ✨");
+    } else {
+      showToast(data.error || "No se pudo sugerir hora");
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ Mejor hora IA";
+  }
+});
+
+$("#btn-ig-schedule").addEventListener("click", async () => {
+  if (!state.igB64) return showToast("Genera primero una foto arriba");
+  const at = $("#ig-schedule-at").value;
+  if (!at) return showToast("Elige fecha y hora o pulsa ✨ Mejor hora IA");
+  const btn = $("#btn-ig-schedule");
+  btn.disabled = true;
+  btn.textContent = "Programando...";
+  try {
+    const res = await api("instagram/scheduled", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        image_b64: state.igB64,
+        caption: $("#ig-caption").value,
+        format: state.igFormat,
+        title: $("#edit-title").value || state.activeItem?.title || "FabricadoEn3D",
+        publish_at: at,
+      }),
+    });
+    if (res.ok) {
+      showToast(`📅 Programado en Instagram para ${at.replace("T", " ")} ✓`, 4500);
+      loadIgScheduled();
+    } else {
+      showToast(res.error || "Error al programar en Instagram", 4500);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📅 Programar en Instagram";
+  }
+});
 
 async function generateIgContent(format, btnEl) {
   if (!state.activeItem) return;

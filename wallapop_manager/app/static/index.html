@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.7.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.8.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.7</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.8</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -862,11 +862,25 @@
           <span>Texto y hashtags para Instagram</span>
           <textarea id="ig-caption" rows="6"></textarea>
         </label>
-        <button id="btn-ig-publish-auto" type="button" class="btn btn-ai btn-full">🚀 Publicar automático en Instagram</button>
+        <button id="btn-ig-publish-auto" type="button" class="btn btn-ai btn-full">🚀 Publicar ahora en Instagram</button>
+        <div class="schedule-box">
+          <div class="schedule-head">
+            <span>📅 Programar publicación en Instagram</span>
+            <button id="btn-ig-best-time" type="button" class="chip chip-ai">✨ Mejor hora IA</button>
+          </div>
+          <input id="ig-schedule-at" type="datetime-local" />
+          <div id="ig-best-time-reason" class="muted small hidden"></div>
+          <button id="btn-ig-schedule" type="button" class="btn btn-secondary btn-full">📅 Programar en Instagram</button>
+        </div>
         <div class="row-2">
           <button id="btn-ig-copy" type="button" class="btn btn-secondary">📋 Copiar texto</button>
           <button id="btn-ig-share" type="button" class="btn btn-primary">📤 Compartir manual</button>
         </div>
+      </div>
+      <div id="ig-scheduled-card" class="form-stack hidden" style="margin-top:8px;">
+        <div class="divider"></div>
+        <h4 style="margin:0;">📅 Publicaciones de Instagram programadas</h4>
+        <div id="ig-scheduled-list" class="log-list"></div>
       </div>
     </div>
   </div>
@@ -885,6 +899,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.7.0"></script>
+  <script src="./static/app.js?v=2.8.0"></script>
 </body>
 </html>
