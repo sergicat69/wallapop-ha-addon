@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.8.0";
+const CLIENT_VERSION = "2.8.1";
 
 const state = {
   orders3d: [],
@@ -2789,6 +2789,51 @@ async function renderBusinessTab(tab) {
     return;
   }
 
+  if (tab === "queue") {
+    body.innerHTML = `<div class="empty">Cargando publicaciones programadas...</div>`;
+    const [igData, wpData] = await Promise.all([api("instagram/scheduled"), api("scheduled")]);
+    const igJobs = (igData.ok && igData.jobs) || [];
+    const wpJobs = (wpData.ok && wpData.jobs) || [];
+    const renderJob = (j, kind) => {
+      const badge = j.status === "pending" ? "⏳ Pendiente" : j.status === "published" ? "✅ Publicado" : "❌ Error";
+      const ico = kind === "ig" ? (j.format === "story" ? "📲 IG Story" : "📱 IG Post") : "📦 Wallapop";
+      return `
+        <div class="log-row">
+          <div><strong>${escapeHtml(badge)}</strong> · ${ico} · ${escapeHtml(j.title)}</div>
+          <div class="muted">Programado: ${escapeHtml((j.publish_at || "").replace("T", " "))}</div>
+          ${j.result_message ? `<div class="${j.status === "published" ? "log-reply" : "log-warn"}">${escapeHtml(j.result_message)}</div>` : ""}
+          <div class="sched-actions">
+            ${j.status === "pending" ? `<button type="button" class="btn btn-primary" data-q-run="${kind}:${escapeHtml(j.id)}">Publicar ya</button>` : ""}
+            <button type="button" class="btn btn-danger" data-q-del="${kind}:${escapeHtml(j.id)}">${j.status === "pending" ? "Cancelar" : "Quitar"}</button>
+          </div>
+        </div>`;
+    };
+    body.innerHTML =
+      `<h4 style="margin:4px 0 0;">📱 Instagram (${igJobs.length})</h4>` +
+      (igJobs.length ? igJobs.map((j) => renderJob(j, "ig")).join("") : `<div class="muted small">Sin publicaciones de Instagram programadas.</div>`) +
+      `<h4 style="margin:12px 0 0;">📦 Wallapop (${wpJobs.length})</h4>` +
+      (wpJobs.length ? wpJobs.map((j) => renderJob(j, "wp")).join("") : `<div class="muted small">Sin anuncios de Wallapop programados.</div>`);
+    $$("[data-q-del]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const [kind, id] = b.dataset.qDel.split(":");
+        await api(kind === "ig" ? `instagram/scheduled/${encodeURIComponent(id)}` : `scheduled/${encodeURIComponent(id)}`, { method: "DELETE" });
+        showToast("Eliminado de la cola ✓");
+        renderBusinessTab("queue");
+      })
+    );
+    $$("[data-q-run]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const [kind, id] = b.dataset.qRun.split(":");
+        b.disabled = true;
+        b.textContent = "Publicando...";
+        const res = await api(kind === "ig" ? `instagram/scheduled/${encodeURIComponent(id)}/run` : `scheduled/${encodeURIComponent(id)}/run`, { method: "POST" });
+        showToast(res.message || res.error || "Completado", 4500);
+        renderBusinessTab("queue");
+      })
+    );
+    return;
+  }
+
   if (tab === "quarters") {
     const year = new Date().getFullYear();
     const qs = [0, 1, 2, 3].map((i) => ({ label: `T${i + 1} ${year}`, r3d: 0, rweb: 0, cost: 0 }));
@@ -2972,9 +3017,9 @@ async function renderBusinessTab(tab) {
           h3 { margin: 0; font-size: 16px; color: #0b1116; }
           p { margin: 0; font-size: 12px; color: #374151; line-height: 1.35; }
           .qr-coupon-pill { background: #0b1116; color: #13c1ac; font-weight: 800; font-size: 12px; padding: 5px 12px; border-radius: 999px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-          .qr-row { display: flex; justify-content: center; gap: 14px; margin-top: 4px; }
+          .qr-row { display: flex; justify-content: space-around; gap: 16mm; width: 100%; margin-top: 6px; padding: 0 4mm; box-sizing: border-box; }
           .qr-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; font-weight: 700; color: #1f2937; }
-          .qr-item img { width: 92px; height: 92px; border: 1px solid #d1d5db; border-radius: 6px; padding: 3px; }
+          .qr-item img { width: 86px; height: 86px; border: 1px solid #d1d5db; border-radius: 6px; padding: 6px; background: #fff; }
         </style></head><body><div class="sheet">${card}${card}${card}${card}</div>
         <script>window.onload = () => setTimeout(() => window.print(), 500);<\/script></body></html>`);
       win.document.close();

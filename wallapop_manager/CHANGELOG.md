@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 2.8.1
+- **🧾 QRs bien separados en la Tarjeta de agradecimiento:** mayor separación y margen blanco entre el QR de Wallapop y el de Instagram (tanto en vista previa como en la hoja A4 imprimible) para escanear sin que se solapen.
+- **📅 Nueva pestaña `📅 Cola` en `💼 Negocio`:** consulta, publica o cancela en un solo sitio todas tus publicaciones programadas (Instagram + Wallapop).
+
 ## 2.8.0
 - **🖼️ Ordenar fotos y elegir portada (`◀ ⭐ ▶`):** tanto en *Editar anuncio* como en *Publicar*, cada foto muestra su número (`⭐ #1 Portada`, `#2`, `#3`...) y botones claros para moverla a izquierda/derecha o ponerla de portada al instante.
 - **📅 Programar Posts y Stories en Instagram con ✨ Mejor hora IA:** elige fecha/hora o deja que la IA elija la mejor hora de alcance en Instagram España; tu Raspberry Pi lo publica automáticamente 24/7 y te avisa con notificación push.
