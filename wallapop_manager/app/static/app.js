@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.8.1";
+const CLIENT_VERSION = "2.8.2";
 
 const state = {
   orders3d: [],
@@ -164,7 +164,7 @@ function switchTab(name, fromPop = false) {
   if (!fromPop && name !== "dashboard" && prev === "dashboard") {
     try { history.pushState({ tab: name }, ""); } catch (_) {}
   }
-  if (name === "dashboard") loadOrders3D();
+  if (name === "dashboard") { loadOrders3D(); loadUptime(); }
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
   if (name === "publish" && state.loggedIn) {
@@ -1969,7 +1969,7 @@ async function refreshAll(silent = false) {
   try {
     const ok = await loadStatus();
     const active = state.currentTab;
-    if (active === "dashboard") await loadOrders3D();
+    if (active === "dashboard") { await loadOrders3D(); loadUptime(); }
     if (ok) {
       if (active === "chats") await loadInbox();
       else loadInbox();
@@ -3282,6 +3282,52 @@ $("#rates-form").addEventListener("submit", async (e) => {
   }
 });
 
+async function loadUptime() {
+  const card = $("#dash-uptime-card");
+  if (!card) return;
+  try {
+    const data = await api("uptime");
+    if (!data.ok || !data.monitors || !data.monitors.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    const down = data.down_count || 0;
+    card.classList.remove("hidden", "uptime-ok", "uptime-down");
+    card.classList.add(down > 0 ? "uptime-down" : "uptime-ok");
+    const headerTxt = down > 0
+      ? `🔴 ¡Alerta! ${down} web${down > 1 ? "s" : ""} caída${down > 1 ? "s" : ""}`
+      : `🟢 Todas tus webs OK (${data.up_count}/${data.total})`;
+    const rows = data.monitors.map((m) => {
+      const isUp = m.status === "up";
+      const isDown = m.status === "down";
+      const cls = isUp ? "up" : isDown ? "down" : "other";
+      const label = isUp ? "OK" : isDown ? "CAÍDA" : m.status.toUpperCase();
+      const ms = m.response_ms != null ? `${m.response_ms} ms` : "";
+      const ssl = m.cert_days != null ? `🔒 ${m.cert_days}d` : "";
+      return `
+        <div class="uptime-row ${isDown ? "is-down" : ""}">
+          <div class="uptime-left">
+            <span class="uptime-dot ${cls}"></span>
+            <span class="uptime-name">${escapeHtml(m.name)}</span>
+          </div>
+          <div class="uptime-meta">
+            ${ms ? `<span>${escapeHtml(ms)}</span>` : ""}
+            ${ssl ? `<span>${escapeHtml(ssl)}</span>` : ""}
+            <span class="uptime-pill ${cls}">${escapeHtml(label)}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+    card.innerHTML = `
+      <div class="uptime-head">
+        <div class="uptime-title">${headerTxt}</div>
+        <a href="https://status.crgstudio.es" target="_blank" rel="noopener" class="uptime-link">Uptime ↗</a>
+      </div>
+      <div class="uptime-grid">${rows}</div>
+    `;
+  } catch (_) {}
+}
+
 // --- Boot ---
 async function bootApp() {
   try { history.replaceState({ base: true }, ""); } catch (_) {}
@@ -3294,6 +3340,7 @@ async function bootApp() {
   $("#chat-search").value = "";
   $("#item-search").value = "";
   loadOrders3D();
+  loadUptime();
   const ok = await loadStatus();
   if (ok) {
     await loadInbox();

@@ -1550,14 +1550,139 @@ def _check_weekly_summary_sync() -> None:
     _save_settings({"last_weekly_summary_week": iso_week})
 
 
+def _fetch_uptime_monitors_sync() -> list[dict[str, Any]]:
+    """Reads all Uptime Kuma monitors automatically from Home Assistant Supervisor API."""
+    if not SUPERVISOR_TOKEN:
+        return []
+    try:
+        r = httpx.get(
+            "http://supervisor/core/api/states",
+            headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"},
+            timeout=6.0,
+        )
+        if r.status_code != 200:
+            return []
+        states = r.json()
+        if not isinstance(states, list):
+            return []
+    except Exception:
+        return []
+
+    by_id = {str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)}
+    monitors: list[dict[str, Any]] = []
+    for eid, st in by_id.items():
+        if not eid.startswith("sensor."):
+            continue
+        attrs = st.get("attributes") or {}
+        opts = attrs.get("options")
+        if not isinstance(opts, list):
+            continue
+        opt_set = {str(o).lower() for o in opts}
+        if not {"up", "down", "maintenance"}.issubset(opt_set):
+            continue
+
+        prefix = eid
+        for suffix in ("_estado", "_status"):
+            if prefix.endswith(suffix):
+                prefix = prefix[: -len(suffix)]
+                break
+
+        friendly = str(attrs.get("friendly_name") or eid).strip()
+        for tail in (" Estado", " estado", " Status", " status"):
+            if friendly.endswith(tail):
+                friendly = friendly[: -len(tail)].strip()
+                break
+
+        def _sibling_val(*suffixes: str) -> str:
+            for suf in suffixes:
+                s = by_id.get(prefix + suf)
+                if s is not None:
+                    v = str(s.get("state") or "").strip()
+                    if v and v not in ("unknown", "unavailable", "None"):
+                        return v
+            return ""
+
+        resp_raw = _sibling_val("_tiempo_de_respuesta", "_response_time")
+        cert_raw = _sibling_val("_caducidad_del_certificado", "_certificate_expiry")
+        url_val = _sibling_val("_url_monitorizada", "_monitored_url")
+        try:
+            resp_ms = int(round(float(resp_raw))) if resp_raw else None
+        except Exception:
+            resp_ms = None
+        try:
+            cert_days = int(round(float(cert_raw))) if cert_raw else None
+        except Exception:
+            cert_days = None
+
+        raw_state = str(st.get("state") or "unknown").lower()
+        monitors.append(
+            {
+                "id": eid,
+                "name": friendly,
+                "status": raw_state,
+                "response_ms": resp_ms,
+                "cert_days": cert_days,
+                "url": url_val,
+                "last_changed": st.get("last_changed") or "",
+            }
+        )
+
+    monitors.sort(key=lambda m: (0 if m["status"] == "down" else 1, m["name"].lower()))
+    return monitors
+
+
+def _check_uptime_alerts_sync() -> None:
+    monitors = _fetch_uptime_monitors_sync()
+    if not monitors:
+        return
+    state_path = DATA_DIR / "uptime_state.json"
+    prev: dict[str, str] = {}
+    try:
+        if state_path.exists():
+            prev = json.loads(state_path.read_text(encoding="utf-8")).get("statuses") or {}
+    except Exception:
+        prev = {}
+
+    curr: dict[str, str] = {}
+    for m in monitors:
+        mid = m["id"]
+        st = m["status"]
+        curr[mid] = st
+        old = prev.get(mid)
+        if not old or old == st:
+            continue
+        if st == "down":
+            _notify_all_sync(
+                f"🔴 ¡Web caída! {m['name']}",
+                f"{m['name']} ha dejado de responder. Revisa Uptime Kuma.",
+                alexa_text=f"Atención, la web {m['name']} se ha caído.",
+            )
+        elif old == "down" and st == "up":
+            ms_txt = f" ({m['response_ms']} ms)" if m.get("response_ms") is not None else ""
+            _notify_all_sync(
+                f"🟢 Web recuperada: {m['name']}",
+                f"{m['name']} vuelve a estar online{ms_txt}.",
+            )
+
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"statuses": curr}, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 async def _background_watcher() -> None:
     last_chat_poll = 0.0
     last_metrics_warm = 0.0
+    last_uptime_check = 0.0
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_ig_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_weekly_summary_sync)
         await anyio.to_thread.run_sync(_run_auto_republish_once_sync, False)
+        if time.time() - last_uptime_check >= 60:
+            await anyio.to_thread.run_sync(_check_uptime_alerts_sync)
+            last_uptime_check = time.time()
         if time.time() - last_metrics_warm >= 900:
             await anyio.to_thread.run_sync(_prewarm_items_metrics_sync)
             last_metrics_warm = time.time()
@@ -1677,7 +1802,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.8.1",
+            "version": "2.8.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4039,6 +4164,23 @@ async def api_instagram_scheduled_run(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+async def api_uptime(request: Request) -> JSONResponse:
+    def _run():
+        monitors = _fetch_uptime_monitors_sync()
+        up_count = sum(1 for m in monitors if m["status"] == "up")
+        down_count = sum(1 for m in monitors if m["status"] == "down")
+        return {
+            "ok": True,
+            "monitors": monitors,
+            "total": len(monitors),
+            "up_count": up_count,
+            "down_count": down_count,
+            "all_up": down_count == 0 and len(monitors) > 0,
+        }
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
 routes = [
     Route("/", index_page),
     Route("/manifest.json", manifest_json),
@@ -4048,6 +4190,7 @@ routes = [
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/status", api_status),
+    Route("/api/uptime", api_uptime),
     Route("/api/changelog", api_changelog),
     Route("/api/settings", api_settings_get),
     Route("/api/settings", api_settings_save, methods=["POST"]),
