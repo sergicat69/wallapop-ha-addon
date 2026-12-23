@@ -784,3 +784,46 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .quarter-net.neg { color: var(--danger); }
 .quarter-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 .dash-toolbar { flex-wrap: wrap; }
+
+/* v2.6.0 Saldo IA, Sello, Tarjeta QR, Instagram */
+.ai-usage-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 12px;
+}
+.ig-preview-img {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.qr-card-preview {
+  background: #ffffff;
+  color: #111827;
+  border-radius: 16px;
+  padding: 18px 16px;
+  text-align: center;
+  border: 2px dashed #13c1ac;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.qr-card-preview img.qr-brand { width: 46px; height: 46px; border-radius: 10px; }
+.qr-card-preview h3 { margin: 0; font-size: 18px; color: #0b1116; }
+.qr-card-preview p { margin: 0; font-size: 13px; color: #4b5563; line-height: 1.4; }
+.qr-coupon-pill {
+  background: #0b1116;
+  color: #13c1ac;
+  font-weight: 800;
+  font-size: 14px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+}
+.qr-row { display: flex; justify-content: center; gap: 18px; margin-top: 6px; flex-wrap: wrap; }
+.qr-item { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #1f2937; }
+.qr-item img { width: 104px; height: 104px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 4px; background: #fff; }

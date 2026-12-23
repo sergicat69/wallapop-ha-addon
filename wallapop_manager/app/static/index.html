@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.5.2" />
+  <link rel="stylesheet" href="./static/style.css?v=2.6.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.5.2</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.6</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -176,6 +176,10 @@
 
           <div id="nb-studio-box" class="ai-box hidden">
             <div class="muted small"><strong>🍌 Estudio de fotos Nano Banana:</strong> genera fotos profesionales a partir de tu portada</div>
+            <label class="field checkbox-field inline-check" style="font-size:12px;">
+              <input id="pub-nb-watermark" type="checkbox" checked />
+              <span>💧 Añadir sello discreto FabricadoEn3D</span>
+            </label>
             <div class="nb-grid">
               <button type="button" class="btn btn-secondary btn-compact" data-nb-style="studio">🍌 Estudio</button>
               <button type="button" class="btn btn-secondary btn-compact" data-nb-style="lifestyle">🏠 Ambiente</button>
@@ -290,6 +294,22 @@
             Activa la creación de anuncios desde fotos, mejora de textos y respuestas inteligentes en chats. Puedes sacar una clave gratuita en <code>aistudio.google.com</code>.
           </p>
           <input id="set-gemini-key" name="wp_gemini_api_key" type="password" autocomplete="new-password" placeholder="AIza... (clave API de Gemini)" />
+          <div id="gemini-key-hint" class="muted small hidden"></div>
+
+          <div id="ai-usage-box" class="ai-usage-box hidden">
+            <div class="breakeven-txt">
+              <span id="ai-usage-summary">Consumo este mes: 0 fotos · 0 textos</span>
+              <strong id="ai-usage-cost">0,00 € / 5,00 €</strong>
+            </div>
+            <div class="breakeven-bar"><div id="ai-usage-fill" class="breakeven-fill"></div></div>
+            <div class="row-2" style="margin-top:8px;align-items:end;">
+              <label class="field">
+                <span>Saldo prepago (€)</span>
+                <input id="set-ai-budget" type="number" step="0.5" min="0.5" value="5" />
+              </label>
+              <button id="btn-reset-ai-usage" type="button" class="btn btn-secondary btn-compact" style="height:42px;">↺ Reiniciar mes</button>
+            </div>
+          </div>
 
           <div class="divider"></div>
           <h3>🤖 Auto-piloto IA en chats</h3>
@@ -527,11 +547,16 @@
         </div>
         <div id="edit-photos-grid" class="photo-previews"></div>
         <div class="muted small"><strong>🍌 Nano Banana:</strong> crea una foto pro desde la portada y súbela a Wallapop</div>
+        <label class="field checkbox-field inline-check" style="font-size:12px;">
+          <input id="edit-nb-watermark" type="checkbox" checked />
+          <span>💧 Añadir sello discreto FabricadoEn3D</span>
+        </label>
         <div class="nb-grid">
           <button type="button" class="btn btn-secondary btn-compact" data-edit-nb="studio">🍌 Estudio</button>
           <button type="button" class="btn btn-secondary btn-compact" data-edit-nb="lifestyle">🏠 Ambiente</button>
           <button type="button" class="btn btn-secondary btn-compact" data-edit-nb="enhance">✨ Mejorar luz</button>
         </div>
+        <button id="btn-edit-ig" type="button" class="btn btn-secondary btn-full" style="margin-top:4px;">📱 Crear Post / Story para Instagram</button>
       </div>
 
       <form id="edit-form" class="form-stack">
@@ -794,8 +819,37 @@
         <button class="pill" data-biz="quarters">📊 Trimestres</button>
         <button class="pill" data-biz="crm">👥 Clientes</button>
         <button class="pill" data-biz="reputation">⭐ Reputación</button>
+        <button class="pill" data-biz="card">🧾 Tarjeta QR</button>
       </div>
       <div id="biz-body" class="form-stack"></div>
+    </div>
+  </div>
+
+  <!-- INSTAGRAM POST / STORY MODAL -->
+  <div id="ig-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="ig-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div class="modal-title">📱 Post / Story para Instagram</div>
+        <div class="modal-subtitle">Foto Nano Banana + texto + hashtags listos</div>
+      </div>
+    </div>
+    <div class="modal-body form-stack">
+      <div class="row-2">
+        <button id="btn-ig-gen-feed" type="button" class="btn btn-ai">📸 Generar Post Feed</button>
+        <button id="btn-ig-gen-story" type="button" class="btn btn-secondary">📲 Generar Story</button>
+      </div>
+      <div id="ig-preview-wrap" class="hidden form-stack">
+        <img id="ig-preview-img" class="ig-preview-img" alt="Preview Instagram" />
+        <label class="field">
+          <span>Texto y hashtags para Instagram</span>
+          <textarea id="ig-caption" rows="6"></textarea>
+        </label>
+        <div class="row-2">
+          <button id="btn-ig-copy" type="button" class="btn btn-secondary">📋 Copiar texto</button>
+          <button id="btn-ig-share" type="button" class="btn btn-primary">📤 Compartir / Guardar</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -813,6 +867,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.5.2"></script>
+  <script src="./static/app.js?v=2.6.0"></script>
 </body>
 </html>

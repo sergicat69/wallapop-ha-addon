@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2.6.0
+- **📊 Control de saldo y consumo IA en Ajustes:** muestra las últimas 4 letras de tu clave Gemini activa (`...u9dw`), cuántas fotos Nano Banana y textos llevas este mes y el gasto estimado frente a tu saldo prepago (ej. `5,00 €`), con botón para reiniciar el mes.
+- **💧 Sello discreto `FabricadoEn3D` opcional:** estampa automáticamente tu logo y marca en la esquina inferior derecha de las fotos creadas con Nano Banana (tanto en *Publicar* como en *Editar anuncio*).
+- **🧾 Tarjeta de agradecimiento con QR + 10% DTO (`💼 Negocio → 🧾 Tarjeta QR`):** diseña e imprime una hoja A4 con 4 tarjetas recortables con QR a tu perfil de Wallapop (y opcionalmente a tu Instagram) y tu cupón del 10% (`3D10`) para meter en cada envío.
+- **📱 Crear Post / Story para Instagram:** desde cualquier anuncio, genera foto Nano Banana con sello + texto comercial + hashtags y compártelo directamente en Instagram desde tu móvil.
+
 ## 2.5.2
 - **🍌 Autodescubrimiento de modelos Nano Banana y aviso claro de cuota:** detecta automáticamente los modelos de imagen activos en tu cuenta de Google AI Studio y muestra un aviso claro si tu clave gratuita tiene cuota 0 para generación de imágenes.
 

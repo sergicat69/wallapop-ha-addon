@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.5.2";
+const CLIENT_VERSION = "2.6.0";
 
 const state = {
   orders3d: [],
@@ -9,6 +9,9 @@ const state = {
   scannedExpenses: [],
   publishPhotos: [],
   editPhotos: [],
+  userHash: "",
+  igFile: null,
+  igUrl: "",
   republishDays: 20,
   conversations: [],
   items: [],
@@ -118,7 +121,7 @@ function fmtEur(v) {
 }
 
 // --- Modals & Android Back Navigation ---
-const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "changelog-modal"];
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "changelog-modal"];
 
 function openModal(id) {
   const el = $(`#${id}`);
@@ -235,6 +238,7 @@ async function loadStatus() {
   const details = $("#session-details");
   const data = await api("status");
   state.loggedIn = Boolean(data.logged_in && data.verified);
+  state.userHash = data.user_hash || state.userHash || "";
   state.aiConfigured = Boolean(data.ai_configured);
   state.aiEnabled = Boolean(data.ai_enabled);
   state.autoReplyEnabled = Boolean(data.auto_reply_enabled);
@@ -338,11 +342,36 @@ $("#btn-test-push").addEventListener("click", async () => {
   showToast(data.ok ? "Notificación de prueba enviada 🔔" : (data.message || "Activa primero los avisos en este móvil"), 3500);
 });
 
+function renderAiUsage(u) {
+  const box = $("#ai-usage-box");
+  if (!box || !u) return;
+  const est = Number(u.estimated_eur || 0);
+  const bud = Math.max(0.5, Number(u.budget_eur || 5));
+  const pct = Math.min(100, Math.round((est / bud) * 100));
+  $("#ai-usage-summary").textContent = `Consumo (${u.month}): ${u.image_calls || 0} fotos · ${u.text_calls || 0} textos`;
+  $("#ai-usage-cost").textContent = `~${fmtEur(est)} / ${fmtEur(bud)}`;
+  $("#ai-usage-fill").style.width = `${pct}%`;
+  $("#set-ai-budget").value = String(bud);
+  box.classList.remove("hidden");
+}
+
 async function loadSettings() {
   loadPushStatus().catch(() => {});
   const data = await api("settings");
   if (!data.ok) return;
   $("#set-gemini-key").value = data.ai_configured ? "********" : "";
+  const hint = $("#gemini-key-hint");
+  if (hint) {
+    if (data.gemini_key_last4) {
+      hint.textContent = `Clave activa terminada en ...${data.gemini_key_last4}`;
+      hint.classList.remove("hidden");
+    } else {
+      hint.classList.add("hidden");
+    }
+  }
+  if (data.ai_configured && data.ai_usage) {
+    renderAiUsage(data.ai_usage);
+  }
   $("#set-auto-reply").checked = Boolean(data.auto_reply_enabled);
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
@@ -407,6 +436,7 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_republish_days: Number($("#set-republish-days").value || 20),
     auto_republish_per_day: Number($("#set-republish-per-day").value || 1),
     auto_republish_use_ai: $("#set-republish-ai").checked,
+    ai_budget_eur: Number($("#set-ai-budget")?.value || 5),
     poll_interval_minutes: Number($("#set-poll-mins").value || 0),
   };
   if (!$("#ha-alexa-box").classList.contains("hidden")) {
@@ -455,6 +485,15 @@ $("#btn-run-autoreply").addEventListener("click", async () => {
 $("#btn-test-weekly").addEventListener("click", async () => {
   const data = await api("weekly-summary/test", { method: "POST" });
   showToast(data.ok ? `Resumen enviado: ${data.body}` : "Error enviando resumen", 4500);
+});
+
+$("#btn-reset-ai-usage").addEventListener("click", async () => {
+  if (!confirm("¿Reiniciar el contador de consumo IA de este mes a 0?")) return;
+  const data = await api("ai/usage/reset", { method: "POST" });
+  if (data.ok && data.ai_usage) {
+    renderAiUsage(data.ai_usage);
+    showToast("Contador IA reiniciado ✓");
+  }
 });
 
 $("#btn-run-republish-now").addEventListener("click", async () => {
@@ -1270,7 +1309,12 @@ $$("[data-edit-nb]").forEach((btn) =>
       const res = await api(`items/${encodeURIComponent(state.activeItem.id)}/photos/nano-banana`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image_url: coverUrl, style, set_as_cover: true }),
+        body: JSON.stringify({
+          image_url: coverUrl,
+          style,
+          set_as_cover: true,
+          watermark: Boolean($("#edit-nb-watermark")?.checked),
+        }),
       });
       if (res.ok && Array.isArray(res.photos)) {
         state.editPhotos = res.photos;
@@ -1529,6 +1573,7 @@ $$("[data-nb-style]").forEach((btn) =>
       const fd = new FormData();
       fd.append("photo", compressed, "source.jpg");
       fd.append("style", style);
+      fd.append("watermark", $("#pub-nb-watermark")?.checked ? "true" : "false");
       const data = await api("ai/enhance-photo", { method: "POST", body: fd });
       if (data.ok && data.image_b64) {
         const mime = data.mime_type || "image/png";
@@ -2774,8 +2819,181 @@ async function renderBusinessTab(tab) {
         <div class="market-stat"><strong>${data.sales_count || 0}</strong><span>Ventas</span></div>
       </div>
       ${revs || `<div class="muted small">Sin reseñas recientes.</div>`}`;
+    return;
+  }
+
+  if (tab === "card") {
+    const saved = JSON.parse(localStorage.getItem("wp_qr_card_cfg") || "{}");
+    const defaultWp = saved.wpUrl || (state.userHash ? `https://es.wallapop.com/user/${state.userHash}` : "https://es.wallapop.com");
+    const defaultIg = saved.igHandle || "";
+    const defaultCode = saved.code || "3D10";
+    const defaultDisc = saved.discount || "10% DTO.";
+    body.innerHTML = `
+      <div class="muted small">Diseña tu tarjeta de agradecimiento para meter dentro de cada paquete de Wallapop y conseguir pedidos repetidos con descuento.</div>
+      <label class="field">
+        <span>Enlace a tu perfil de Wallapop</span>
+        <input id="qr-wp-url" type="text" value="${escapeHtml(defaultWp)}" placeholder="https://es.wallapop.com/user/..." />
+      </label>
+      <div class="row-2">
+        <label class="field">
+          <span>Instagram (opcional)</span>
+          <input id="qr-ig-handle" type="text" value="${escapeHtml(defaultIg)}" placeholder="@fabricadoen3d" />
+        </label>
+        <label class="field">
+          <span>Código descuento</span>
+          <input id="qr-code" type="text" value="${escapeHtml(defaultCode)}" placeholder="3D10" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Texto de la oferta</span>
+        <input id="qr-discount" type="text" value="${escapeHtml(defaultDisc)}" placeholder="10% DTO." />
+      </label>
+      <div id="qr-live-preview"></div>
+      <button id="btn-print-qr-cards" type="button" class="btn btn-primary btn-full">🖨️ Imprimir hoja A4 (4 tarjetas recortables)</button>
+    `;
+
+    const buildCardHtml = () => {
+      const wpUrl = $("#qr-wp-url").value.trim() || "https://es.wallapop.com";
+      const igRaw = $("#qr-ig-handle").value.trim().replace(/^@/, "");
+      const code = $("#qr-code").value.trim() || "3D10";
+      const disc = $("#qr-discount").value.trim() || "10% DTO.";
+      localStorage.setItem("wp_qr_card_cfg", JSON.stringify({ wpUrl, igHandle: igRaw ? `@${igRaw}` : "", code, discount: disc }));
+      const qrWp = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(wpUrl)}`;
+      const qrIg = igRaw
+        ? `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(`https://instagram.com/${igRaw}`)}`
+        : "";
+      return `
+        <div class="qr-card-preview">
+          <img class="qr-brand" src="${window.location.origin}${window.location.pathname.replace(/\/[^/]*$/, "/")}static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" />
+          <h3>¡Gracias por tu compra! ✨</h3>
+          <p>Si te ha gustado tu pedido, agradeceríamos muchísimo tus <strong>5 estrellas ⭐</strong> en Wallapop.<br/>¡También hacemos piezas y regalos <strong>3D a medida</strong>!</p>
+          <div class="qr-coupon-pill">${escapeHtml(disc)} en tu próximo pedido · Código: ${escapeHtml(code)}</div>
+          <div class="qr-row">
+            <div class="qr-item"><img src="${qrWp}" alt="QR Wallapop" /><span>Mi perfil Wallapop</span></div>
+            ${qrIg ? `<div class="qr-item"><img src="${qrIg}" alt="QR Instagram" /><span>@${escapeHtml(igRaw)}</span></div>` : ""}
+          </div>
+        </div>`;
+    };
+
+    const refreshPreview = () => {
+      $("#qr-live-preview").innerHTML = buildCardHtml();
+    };
+    ["#qr-wp-url", "#qr-ig-handle", "#qr-code", "#qr-discount"].forEach((s) =>
+      $(s).addEventListener("input", refreshPreview)
+    );
+    refreshPreview();
+
+    $("#btn-print-qr-cards").addEventListener("click", () => {
+      const card = buildCardHtml();
+      const win = window.open("", "_blank");
+      if (!win) return showToast("Permite ventanas emergentes para imprimir", 4000);
+      win.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"/><title>Tarjetas FabricadoEn3D</title>
+        <style>
+          @page { size: A4; margin: 10mm; }
+          body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fff; }
+          .sheet { display: grid; grid-template-columns: 1fr 1fr; gap: 10mm; }
+          .qr-card-preview { border: 1.5px dashed #13c1ac; border-radius: 12px; padding: 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 7px; page-break-inside: avoid; }
+          .qr-brand { width: 42px; height: 42px; border-radius: 8px; }
+          h3 { margin: 0; font-size: 16px; color: #0b1116; }
+          p { margin: 0; font-size: 12px; color: #374151; line-height: 1.35; }
+          .qr-coupon-pill { background: #0b1116; color: #13c1ac; font-weight: 800; font-size: 12px; padding: 5px 12px; border-radius: 999px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .qr-row { display: flex; justify-content: center; gap: 14px; margin-top: 4px; }
+          .qr-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; font-weight: 700; color: #1f2937; }
+          .qr-item img { width: 92px; height: 92px; border: 1px solid #d1d5db; border-radius: 6px; padding: 3px; }
+        </style></head><body><div class="sheet">${card}${card}${card}${card}</div>
+        <script>window.onload = () => setTimeout(() => window.print(), 500);<\/script></body></html>`);
+      win.document.close();
+    });
   }
 }
+
+// --- Instagram Post / Story Generator ---
+$("#btn-edit-ig").addEventListener("click", () => {
+  if (!state.activeItem) return;
+  $("#ig-preview-wrap").classList.add("hidden");
+  state.igFile = null;
+  state.igUrl = "";
+  openModal("ig-modal");
+});
+$("#ig-back").addEventListener("click", () => closeModal("ig-modal"));
+
+async function generateIgContent(format, btnEl) {
+  if (!state.activeItem) return;
+  const orig = btnEl.textContent;
+  $("#btn-ig-gen-feed").disabled = true;
+  $("#btn-ig-gen-story").disabled = true;
+  btnEl.textContent = "🍌 Creando foto + texto...";
+  try {
+    const coverUrl = state.editPhotos[0]?.big_url || state.activeItem.image_url || "";
+    const data = await api("ai/instagram-post", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: $("#edit-title").value || state.activeItem.title,
+        price: $("#edit-price").value || state.activeItem.price,
+        description: $("#edit-description").value || state.activeItem.description,
+        image_url: coverUrl,
+        format,
+        watermark: Boolean($("#edit-nb-watermark")?.checked),
+      }),
+    });
+    if (data.ok) {
+      $("#ig-caption").value = data.caption || "";
+      if (data.image_b64) {
+        const mime = data.mime_type || "image/jpeg";
+        const bin = atob(data.image_b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        state.igFile = new File([bytes], `FabricadoEn3D_${format}.jpg`, { type: mime });
+        state.igUrl = URL.createObjectURL(state.igFile);
+        $("#ig-preview-img").src = state.igUrl;
+        $("#ig-preview-img").classList.remove("hidden");
+      } else {
+        $("#ig-preview-img").classList.add("hidden");
+      }
+      $("#ig-preview-wrap").classList.remove("hidden");
+      showToast("¡Listo para publicar en Instagram! 📱✨");
+    } else {
+      showToast(data.error || "Error generando contenido para Instagram", 4500);
+    }
+  } finally {
+    $("#btn-ig-gen-feed").disabled = false;
+    $("#btn-ig-gen-story").disabled = false;
+    btnEl.textContent = orig;
+  }
+}
+
+$("#btn-ig-gen-feed").addEventListener("click", () => generateIgContent("feed", $("#btn-ig-gen-feed")));
+$("#btn-ig-gen-story").addEventListener("click", () => generateIgContent("story", $("#btn-ig-gen-story")));
+
+$("#btn-ig-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("#ig-caption").value);
+    showToast("Texto y hashtags copiados 📋");
+  } catch {
+    $("#ig-caption").select();
+    document.execCommand("copy");
+    showToast("Texto copiado 📋");
+  }
+});
+
+$("#btn-ig-share").addEventListener("click", async () => {
+  const text = $("#ig-caption").value;
+  try { await navigator.clipboard.writeText(text); } catch (_) {}
+  if (navigator.share && state.igFile && navigator.canShare && navigator.canShare({ files: [state.igFile] })) {
+    try {
+      await navigator.share({ files: [state.igFile], title: "FabricadoEn3D", text });
+      return;
+    } catch (_) {}
+  }
+  if (state.igUrl) {
+    const a = document.createElement("a");
+    a.href = state.igUrl;
+    a.download = state.igFile?.name || "FabricadoEn3D_IG.jpg";
+    a.click();
+    showToast("Foto descargada y texto copiado al portapapeles 📋");
+  }
+});
 
 $("#btn-open-business").addEventListener("click", () => {
   openModal("business-modal");

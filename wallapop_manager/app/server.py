@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -50,6 +51,7 @@ SCHEDULED_INDEX_PATH = SCHEDULED_DIR / "jobs.json"
 ORDERS_3D_PATH = DATA_DIR / "orders_3d.json"
 READ_CHATS_PATH = DATA_DIR / "read_chats.json"
 ITEM_METRICS_CACHE_PATH = DATA_DIR / "item_metrics_cache.json"
+AI_USAGE_PATH = DATA_DIR / "ai_usage.json"
 
 DEFAULT_3D_RATES = {
     "filament_eur_kg": 11.0,
@@ -666,6 +668,114 @@ _GEMINI_MODELS = [
 ]
 
 
+def _load_ai_usage() -> dict[str, Any]:
+    if AI_USAGE_PATH.exists():
+        try:
+            d = json.loads(AI_USAGE_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                d.setdefault("budget_eur", 5.0)
+                d.setdefault("months", {})
+                return d
+        except Exception:
+            pass
+    return {"budget_eur": 5.0, "months": {}}
+
+
+def _save_ai_usage(d: dict[str, Any]) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        AI_USAGE_PATH.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _record_ai_usage(kind: str) -> None:
+    try:
+        d = _load_ai_usage()
+        ym = datetime.now().strftime("%Y-%m")
+        m = d.setdefault("months", {}).setdefault(ym, {"text_calls": 0, "image_calls": 0, "estimated_eur": 0.0})
+        if kind == "image":
+            m["image_calls"] = int(m.get("image_calls") or 0) + 1
+            m["estimated_eur"] = round(float(m.get("estimated_eur") or 0.0) + 0.035, 4)
+        else:
+            m["text_calls"] = int(m.get("text_calls") or 0) + 1
+            m["estimated_eur"] = round(float(m.get("estimated_eur") or 0.0) + 0.0005, 4)
+        _save_ai_usage(d)
+    except Exception:
+        pass
+
+
+def _current_ai_usage_summary() -> dict[str, Any]:
+    d = _load_ai_usage()
+    ym = datetime.now().strftime("%Y-%m")
+    m = (d.get("months") or {}).get(ym) or {"text_calls": 0, "image_calls": 0, "estimated_eur": 0.0}
+    return {
+        "month": ym,
+        "budget_eur": round(float(d.get("budget_eur") or 5.0), 2),
+        "text_calls": int(m.get("text_calls") or 0),
+        "image_calls": int(m.get("image_calls") or 0),
+        "estimated_eur": round(float(m.get("estimated_eur") or 0.0), 2),
+    }
+
+
+def _apply_watermark_bytes(raw_bytes: bytes) -> bytes:
+    """Stamp a clean, discrete FabricadoEn3D logo pill in the bottom-right corner."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        base = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+        w, h = base.size
+        icon_size = max(32, min(68, int(min(w, h) * 0.065)))
+        font_size = max(14, int(icon_size * 0.48))
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", font_size)
+        except Exception:
+            font = ImageFont.load_default()
+
+        label = "FabricadoEn3D"
+        tmp_draw = ImageDraw.Draw(base)
+        bbox = tmp_draw.textbbox((0, 0), label, font=font)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+
+        pad_x = max(10, int(icon_size * 0.3))
+        pad_y = max(6, int(icon_size * 0.18))
+        gap = max(6, int(icon_size * 0.22))
+        pill_w = pad_x * 2 + icon_size + gap + tw
+        pill_h = max(icon_size, th) + pad_y * 2
+        margin = max(14, int(min(w, h) * 0.025))
+        x0 = w - pill_w - margin
+        y0 = h - pill_h - margin
+
+        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        draw.rounded_rectangle(
+            [x0, y0, x0 + pill_w, y0 + pill_h],
+            radius=pill_h // 2,
+            fill=(11, 17, 22, 185),
+            outline=(19, 193, 172, 210),
+            width=max(1, icon_size // 24),
+        )
+
+        icon_path = STATIC_DIR / "app-icon.png"
+        if icon_path.exists():
+            icon = Image.open(icon_path).convert("RGBA").resize((icon_size, icon_size), Image.LANCZOS)
+            mask = Image.new("L", (icon_size, icon_size), 0)
+            ImageDraw.Draw(mask).ellipse([0, 0, icon_size, icon_size], fill=255)
+            overlay.paste(icon, (x0 + pad_x, y0 + (pill_h - icon_size) // 2), mask)
+
+        tx = x0 + pad_x + icon_size + gap
+        ty = y0 + (pill_h - th) // 2 - bbox[1]
+        draw.text((tx, ty), label, font=font, fill=(245, 250, 252, 245))
+
+        merged = Image.alpha_composite(base, overlay).convert("RGB")
+        buf = io.BytesIO()
+        merged.save(buf, format="JPEG", quality=92)
+        return buf.getvalue()
+    except Exception:
+        return raw_bytes
+
+
 def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) -> tuple[dict[str, Any], int]:
     key = _gemini_key()
     if not key:
@@ -704,7 +814,10 @@ def _call_gemini_sync(parts: list[dict[str, Any]], expect_json: bool = False) ->
                 )
                 if expect_json:
                     clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
-                    return {"ok": True, "result": json.loads(clean), "model": model}, 200
+                    parsed = json.loads(clean)
+                    _record_ai_usage("text")
+                    return {"ok": True, "result": parsed, "model": model}, 200
+                _record_ai_usage("text")
                 return {"ok": True, "text": text, "model": model}, 200
         except urllib.error.HTTPError as he:
             detail = ""
@@ -801,6 +914,7 @@ def _call_gemini_image_sync(raw_bytes: bytes, mime: str, style: str) -> tuple[di
                     inline = p.get("inlineData") or p.get("inline_data")
                     if isinstance(inline, dict) and inline.get("data"):
                         out_mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                        _record_ai_usage("image")
                         return {
                             "ok": True,
                             "image_b64": inline["data"],
@@ -1560,7 +1674,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.5.2",
+            "version": "2.6.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1584,9 +1698,12 @@ async def api_settings_get(request: Request) -> JSONResponse:
         rep_cfg = _auto_republish_cfg()
         all_svcs = _list_ha_notify_services_sync()
         start_h, end_h = _alexa_hours()
+        key_val = _gemini_key()
         return {
             "ok": True,
-            "ai_configured": bool(_gemini_key()),
+            "ai_configured": bool(key_val),
+            "gemini_key_last4": key_val[-4:] if len(key_val) >= 4 else "",
+            "ai_usage": _current_ai_usage_summary(),
             "ai_enabled": _ai_active(),
             "auto_reply_enabled": _auto_reply_enabled(),
             "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
@@ -1629,6 +1746,13 @@ async def api_settings_save(request: Request) -> JSONResponse:
         updates["seller_rules"] = str(body["seller_rules"] or "").strip()
     if "negotiation_max_pct" in body:
         updates["negotiation_max_pct"] = max(0, min(30, int(body["negotiation_max_pct"] or 0)))
+    if "ai_budget_eur" in body:
+        try:
+            u = _load_ai_usage()
+            u["budget_eur"] = max(0.5, round(float(body["ai_budget_eur"] or 5.0), 2))
+            _save_ai_usage(u)
+        except Exception:
+            pass
     if "weekly_summary_enabled" in body:
         updates["weekly_summary_enabled"] = bool(body["weekly_summary_enabled"])
     if "auto_republish_enabled" in body:
@@ -2055,13 +2179,85 @@ async def api_ai_enhance_photo(request: Request) -> JSONResponse:
     form = await request.form()
     upload = form.get("photo")
     style = str(form.get("style") or "studio").strip().lower()
+    watermark = str(form.get("watermark", "false")).lower() in ("1", "true", "yes", "on")
     if not upload or not hasattr(upload, "read"):
         return JSONResponse({"ok": False, "error": "Sube primero al menos una foto del producto."}, status_code=400)
     raw = await upload.read()
     if not raw:
         return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
     mime = getattr(upload, "content_type", None) or "image/jpeg"
-    payload, status = await anyio.to_thread.run_sync(_call_gemini_image_sync, raw, mime, style)
+
+    def _run():
+        payload, status = _call_gemini_image_sync(raw, mime, style)
+        if watermark and payload.get("ok") and payload.get("image_b64"):
+            stamped = _apply_watermark_bytes(base64.b64decode(payload["image_b64"]))
+            payload["image_b64"] = base64.b64encode(stamped).decode("ascii")
+            payload["mime_type"] = "image/jpeg"
+        return payload, status
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_usage_reset(request: Request) -> JSONResponse:
+    def _run():
+        d = _load_ai_usage()
+        ym = datetime.now().strftime("%Y-%m")
+        d.setdefault("months", {})[ym] = {"text_calls": 0, "image_calls": 0, "estimated_eur": 0.0}
+        _save_ai_usage(d)
+        return {"ok": True, "ai_usage": _current_ai_usage_summary()}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_ai_instagram_post(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title") or "").strip()
+    price = body.get("price") or ""
+    description = str(body.get("description") or "").strip()
+    image_url = str(body.get("image_url") or "").strip()
+    fmt = str(body.get("format") or "feed").strip().lower()
+    watermark = bool(body.get("watermark", True))
+
+    def _run():
+        prompt = (
+            f"Redacta un texto corto, atractivo y profesional para publicar en Instagram ({'Historia/Story' if fmt == 'story' else 'Post de Feed'}) "
+            "de la marca 'FabricadoEn3D' en España.\n"
+            f"Producto: {title} ({price} €)\n"
+            f"Detalles: {description[:400]}\n\n"
+            "Incluye:\n"
+            "- Un gancho llamativo con 1-2 emojis.\n"
+            "- 2-3 puntos clave breves.\n"
+            "- Llamada a la acción: '📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop (link en bio). ¡También hago encargos 3D a medida!'\n"
+            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#FabricadoEn3D #Impresion3D #BambuLab #RegalosOriginales ...).\n"
+            "Devuelve SOLO el texto listo para copiar y pegar."
+        )
+        txt_res, _ = _call_gemini_sync([{"text": prompt}], False)
+        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#FabricadoEn3D #Impresion3D #Wallapop"
+
+        img_b64 = ""
+        mime_type = "image/jpeg"
+        if image_url:
+            try:
+                req = urllib.request.Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    src_bytes = resp.read()
+                style = "lifestyle" if fmt == "story" else "studio"
+                gen_res, _ = _call_gemini_image_sync(src_bytes, "image/jpeg", style)
+                if gen_res.get("ok") and gen_res.get("image_b64"):
+                    out_bytes = base64.b64decode(gen_res["image_b64"])
+                    if watermark:
+                        out_bytes = _apply_watermark_bytes(out_bytes)
+                    img_b64 = base64.b64encode(out_bytes).decode("ascii")
+                else:
+                    if watermark:
+                        src_bytes = _apply_watermark_bytes(src_bytes)
+                    img_b64 = base64.b64encode(src_bytes).decode("ascii")
+            except Exception:
+                pass
+        return {"ok": True, "caption": caption, "image_b64": img_b64, "mime_type": mime_type}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
 
 
@@ -2603,13 +2799,85 @@ async def api_ai_enhance_photo(request: Request) -> JSONResponse:
     form = await request.form()
     upload = form.get("photo")
     style = str(form.get("style") or "studio").strip().lower()
+    watermark = str(form.get("watermark", "false")).lower() in ("1", "true", "yes", "on")
     if not upload or not hasattr(upload, "read"):
         return JSONResponse({"ok": False, "error": "Sube primero al menos una foto del producto."}, status_code=400)
     raw = await upload.read()
     if not raw:
         return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
     mime = getattr(upload, "content_type", None) or "image/jpeg"
-    payload, status = await anyio.to_thread.run_sync(_call_gemini_image_sync, raw, mime, style)
+
+    def _run():
+        payload, status = _call_gemini_image_sync(raw, mime, style)
+        if watermark and payload.get("ok") and payload.get("image_b64"):
+            stamped = _apply_watermark_bytes(base64.b64decode(payload["image_b64"]))
+            payload["image_b64"] = base64.b64encode(stamped).decode("ascii")
+            payload["mime_type"] = "image/jpeg"
+        return payload, status
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_usage_reset(request: Request) -> JSONResponse:
+    def _run():
+        d = _load_ai_usage()
+        ym = datetime.now().strftime("%Y-%m")
+        d.setdefault("months", {})[ym] = {"text_calls": 0, "image_calls": 0, "estimated_eur": 0.0}
+        _save_ai_usage(d)
+        return {"ok": True, "ai_usage": _current_ai_usage_summary()}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_ai_instagram_post(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title") or "").strip()
+    price = body.get("price") or ""
+    description = str(body.get("description") or "").strip()
+    image_url = str(body.get("image_url") or "").strip()
+    fmt = str(body.get("format") or "feed").strip().lower()
+    watermark = bool(body.get("watermark", True))
+
+    def _run():
+        prompt = (
+            f"Redacta un texto corto, atractivo y profesional para publicar en Instagram ({'Historia/Story' if fmt == 'story' else 'Post de Feed'}) "
+            "de la marca 'FabricadoEn3D' en España.\n"
+            f"Producto: {title} ({price} €)\n"
+            f"Detalles: {description[:400]}\n\n"
+            "Incluye:\n"
+            "- Un gancho llamativo con 1-2 emojis.\n"
+            "- 2-3 puntos clave breves.\n"
+            "- Llamada a la acción: '📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop (link en bio). ¡También hago encargos 3D a medida!'\n"
+            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#FabricadoEn3D #Impresion3D #BambuLab #RegalosOriginales ...).\n"
+            "Devuelve SOLO el texto listo para copiar y pegar."
+        )
+        txt_res, _ = _call_gemini_sync([{"text": prompt}], False)
+        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#FabricadoEn3D #Impresion3D #Wallapop"
+
+        img_b64 = ""
+        mime_type = "image/jpeg"
+        if image_url:
+            try:
+                req = urllib.request.Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    src_bytes = resp.read()
+                style = "lifestyle" if fmt == "story" else "studio"
+                gen_res, _ = _call_gemini_image_sync(src_bytes, "image/jpeg", style)
+                if gen_res.get("ok") and gen_res.get("image_b64"):
+                    out_bytes = base64.b64decode(gen_res["image_b64"])
+                    if watermark:
+                        out_bytes = _apply_watermark_bytes(out_bytes)
+                    img_b64 = base64.b64encode(out_bytes).decode("ascii")
+                else:
+                    if watermark:
+                        src_bytes = _apply_watermark_bytes(src_bytes)
+                    img_b64 = base64.b64encode(src_bytes).decode("ascii")
+            except Exception:
+                pass
+        return {"ok": True, "caption": caption, "image_b64": img_b64, "mime_type": mime_type}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
 
 
@@ -2755,13 +3023,85 @@ async def api_ai_enhance_photo(request: Request) -> JSONResponse:
     form = await request.form()
     upload = form.get("photo")
     style = str(form.get("style") or "studio").strip().lower()
+    watermark = str(form.get("watermark", "false")).lower() in ("1", "true", "yes", "on")
     if not upload or not hasattr(upload, "read"):
         return JSONResponse({"ok": False, "error": "Sube primero al menos una foto del producto."}, status_code=400)
     raw = await upload.read()
     if not raw:
         return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
     mime = getattr(upload, "content_type", None) or "image/jpeg"
-    payload, status = await anyio.to_thread.run_sync(_call_gemini_image_sync, raw, mime, style)
+
+    def _run():
+        payload, status = _call_gemini_image_sync(raw, mime, style)
+        if watermark and payload.get("ok") and payload.get("image_b64"):
+            stamped = _apply_watermark_bytes(base64.b64decode(payload["image_b64"]))
+            payload["image_b64"] = base64.b64encode(stamped).decode("ascii")
+            payload["mime_type"] = "image/jpeg"
+        return payload, status
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_ai_usage_reset(request: Request) -> JSONResponse:
+    def _run():
+        d = _load_ai_usage()
+        ym = datetime.now().strftime("%Y-%m")
+        d.setdefault("months", {})[ym] = {"text_calls": 0, "image_calls": 0, "estimated_eur": 0.0}
+        _save_ai_usage(d)
+        return {"ok": True, "ai_usage": _current_ai_usage_summary()}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_ai_instagram_post(request: Request) -> JSONResponse:
+    body = await request.json()
+    title = str(body.get("title") or "").strip()
+    price = body.get("price") or ""
+    description = str(body.get("description") or "").strip()
+    image_url = str(body.get("image_url") or "").strip()
+    fmt = str(body.get("format") or "feed").strip().lower()
+    watermark = bool(body.get("watermark", True))
+
+    def _run():
+        prompt = (
+            f"Redacta un texto corto, atractivo y profesional para publicar en Instagram ({'Historia/Story' if fmt == 'story' else 'Post de Feed'}) "
+            "de la marca 'FabricadoEn3D' en España.\n"
+            f"Producto: {title} ({price} €)\n"
+            f"Detalles: {description[:400]}\n\n"
+            "Incluye:\n"
+            "- Un gancho llamativo con 1-2 emojis.\n"
+            "- 2-3 puntos clave breves.\n"
+            "- Llamada a la acción: '📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop (link en bio). ¡También hago encargos 3D a medida!'\n"
+            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#FabricadoEn3D #Impresion3D #BambuLab #RegalosOriginales ...).\n"
+            "Devuelve SOLO el texto listo para copiar y pegar."
+        )
+        txt_res, _ = _call_gemini_sync([{"text": prompt}], False)
+        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#FabricadoEn3D #Impresion3D #Wallapop"
+
+        img_b64 = ""
+        mime_type = "image/jpeg"
+        if image_url:
+            try:
+                req = urllib.request.Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    src_bytes = resp.read()
+                style = "lifestyle" if fmt == "story" else "studio"
+                gen_res, _ = _call_gemini_image_sync(src_bytes, "image/jpeg", style)
+                if gen_res.get("ok") and gen_res.get("image_b64"):
+                    out_bytes = base64.b64decode(gen_res["image_b64"])
+                    if watermark:
+                        out_bytes = _apply_watermark_bytes(out_bytes)
+                    img_b64 = base64.b64encode(out_bytes).decode("ascii")
+                else:
+                    if watermark:
+                        src_bytes = _apply_watermark_bytes(src_bytes)
+                    img_b64 = base64.b64encode(src_bytes).decode("ascii")
+            except Exception:
+                pass
+        return {"ok": True, "caption": caption, "image_b64": img_b64, "mime_type": mime_type}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
 
 
@@ -3089,6 +3429,7 @@ async def api_item_photo_nano_banana(request: Request) -> JSONResponse:
     image_url = str(body.get("image_url") or "").strip()
     style = str(body.get("style") or "studio").strip().lower()
     set_cover = bool(body.get("set_as_cover", True))
+    watermark = bool(body.get("watermark", False))
 
     def _run():
         try:
@@ -3114,6 +3455,8 @@ async def api_item_photo_nano_banana(request: Request) -> JSONResponse:
                 return gen_res, gen_st
 
             out_bytes = base64.b64decode(gen_res["image_b64"])
+            if watermark:
+                out_bytes = _apply_watermark_bytes(out_bytes)
             return _upload_bytes_to_item_sync(client, item_id, out_bytes, set_as_cover=set_cover)
         except Exception as exc:
             return {"ok": False, "error": f"Error Nano Banana: {exc}"}, 500
@@ -3391,6 +3734,8 @@ routes = [
     Route("/api/ai/scan-expenses", api_ai_scan_expenses, methods=["POST"]),
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/enhance-photo", api_ai_enhance_photo, methods=["POST"]),
+    Route("/api/ai/instagram-post", api_ai_instagram_post, methods=["POST"]),
+    Route("/api/ai/usage/reset", api_ai_usage_reset, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),
     Route("/api/scheduled", api_scheduled_list),
