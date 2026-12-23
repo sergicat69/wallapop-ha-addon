@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -371,6 +372,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if (
             path == "/"
             or path.startswith("/static/")
+            or path.startswith("/public/ig/")
             or path in ("/manifest.json", "/sw.js", "/api/auth/status", "/api/auth/login", "/api/auth/logout")
         ):
             return await call_next(request)
@@ -1674,7 +1676,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.6.0",
+            "version": "2.7.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1699,12 +1701,18 @@ async def api_settings_get(request: Request) -> JSONResponse:
         all_svcs = _list_ha_notify_services_sync()
         start_h, end_h = _alexa_hours()
         key_val = _gemini_key()
+        st_all = _load_settings()
+        ig_tok = str(st_all.get("ig_access_token") or "").strip()
         return {
             "ok": True,
             "ai_configured": bool(key_val),
             "gemini_key_last4": key_val[-4:] if len(key_val) >= 4 else "",
             "ai_usage": _current_ai_usage_summary(),
             "ai_enabled": _ai_active(),
+            "ig_configured": bool(ig_tok and st_all.get("ig_account_id")),
+            "ig_account_id": str(st_all.get("ig_account_id") or ""),
+            "ig_username": str(st_all.get("ig_username") or ""),
+            "ig_public_base_url": str(st_all.get("ig_public_base_url") or "https://wallapop.crgstudio.es"),
             "auto_reply_enabled": _auto_reply_enabled(),
             "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
             "negotiation_max_pct": int(_load_settings().get("negotiation_max_pct") or 0),
@@ -1753,6 +1761,18 @@ async def api_settings_save(request: Request) -> JSONResponse:
             _save_ai_usage(u)
         except Exception:
             pass
+    if "ig_access_token" in body:
+        val = str(body["ig_access_token"] or "").strip()
+        if val != "********":
+            updates["ig_access_token"] = val
+    if "ig_account_id" in body:
+        updates["ig_account_id"] = str(body["ig_account_id"] or "").strip()
+    if "ig_username" in body:
+        updates["ig_username"] = str(body["ig_username"] or "").strip()
+    if "ig_public_base_url" in body:
+        u_base = str(body["ig_public_base_url"] or "").strip().rstrip("/")
+        if u_base:
+            updates["ig_public_base_url"] = u_base
     if "weekly_summary_enabled" in body:
         updates["weekly_summary_enabled"] = bool(body["weekly_summary_enabled"])
     if "auto_republish_enabled" in body:
@@ -3689,10 +3709,185 @@ async def api_publish_item(request: Request) -> JSONResponse:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+# --- Instagram Graph API Auto-Publishing ---
+
+IG_TMP_DIR = Path(tempfile.gettempdir()) / "wp_ig_pub"
+IG_TMP_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _cleanup_old_ig_tmp() -> None:
+    now = time.time()
+    try:
+        for f in IG_TMP_DIR.glob("*.jpg"):
+            if now - f.stat().st_mtime > 600:
+                f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+async def public_ig_image(request: Request) -> Response:
+    token = re.sub(r"[^a-f0-9]", "", str(request.path_params.get("token") or ""))
+    if len(token) < 16:
+        return Response(status_code=404)
+    path = IG_TMP_DIR / f"{token}.jpg"
+    if not path.exists():
+        return Response(status_code=404)
+    return FileResponse(path, media_type="image/jpeg")
+
+
+def _meta_graph_req(url: str, form_data: dict[str, str] | None = None) -> tuple[bool, dict[str, Any], str]:
+    try:
+        if form_data is not None:
+            encoded = urllib.parse.urlencode(form_data).encode("utf-8")
+            req = urllib.request.Request(url, data=encoded, method="POST")
+        else:
+            req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return True, data, ""
+    except urllib.error.HTTPError as he:
+        detail = ""
+        try:
+            raw = json.loads(he.read().decode("utf-8", "replace"))
+            detail = (raw.get("error") or {}).get("message") or str(raw)[:220]
+        except Exception:
+            detail = he.reason or f"HTTP {he.code}"
+        return False, {}, f"Error Meta ({he.code}): {detail}"
+    except Exception as exc:
+        return False, {}, f"Error conectando con Meta: {exc}"
+
+
+async def api_instagram_detect(request: Request) -> JSONResponse:
+    body = await request.json()
+    raw_tok = str(body.get("access_token") or "").strip()
+
+    def _run():
+        tok = raw_tok
+        if not tok or tok == "********":
+            tok = str(_load_settings().get("ig_access_token") or "").strip()
+        if not tok:
+            return {"ok": False, "error": "Pega primero tu Token de acceso de Meta."}, 400
+        q = urllib.parse.urlencode(
+            {
+                "fields": "name,instagram_business_account{id,username}",
+                "access_token": tok,
+            }
+        )
+        ok, data, err = _meta_graph_req(f"https://graph.facebook.com/v21.0/me/accounts?{q}")
+        if not ok:
+            return {"ok": False, "error": err}, 400
+        accounts = []
+        for page in data.get("data") or []:
+            ig = page.get("instagram_business_account")
+            if isinstance(ig, dict) and ig.get("id"):
+                accounts.append(
+                    {
+                        "ig_account_id": str(ig["id"]),
+                        "username": str(ig.get("username") or ""),
+                        "page_name": str(page.get("name") or ""),
+                    }
+                )
+        if not accounts:
+            return {
+                "ok": False,
+                "error": "No se encontró ninguna cuenta Profesional de Instagram vinculada a tus páginas de Facebook con este token. Marca los permisos 'instagram_basic', 'instagram_content_publish' y 'pages_show_list'.",
+            }, 400
+        first = accounts[0]
+        _save_settings(
+            {
+                "ig_access_token": tok,
+                "ig_account_id": first["ig_account_id"],
+                "ig_username": first["username"],
+            }
+        )
+        return {"ok": True, "account": first, "accounts": accounts}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_instagram_publish(request: Request) -> JSONResponse:
+    body = await request.json()
+    image_b64 = str(body.get("image_b64") or "").strip()
+    caption = str(body.get("caption") or "").strip()
+    fmt = str(body.get("format") or "feed").strip().lower()
+    if not image_b64:
+        return JSONResponse({"ok": False, "error": "Genera primero una foto para publicar."}, status_code=400)
+
+    def _run():
+        st = _load_settings()
+        tok = str(st.get("ig_access_token") or "").strip()
+        ig_id = str(st.get("ig_account_id") or "").strip()
+        base_url = str(st.get("ig_public_base_url") or "https://wallapop.crgstudio.es").rstrip("/")
+        if not tok or not ig_id:
+            return {
+                "ok": False,
+                "error": "Configura primero tu Token de Meta e ID de Instagram en Ajustes → 📱 Instagram automático.",
+            }, 400
+
+        _cleanup_old_ig_tmp()
+        token = secrets.token_hex(16)
+        img_path = IG_TMP_DIR / f"{token}.jpg"
+        try:
+            raw_bytes = base64.b64decode(image_b64)
+            try:
+                from PIL import Image
+
+                im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=92)
+                raw_bytes = buf.getvalue()
+            except Exception:
+                pass
+            img_path.write_bytes(raw_bytes)
+            image_url = f"{base_url}/public/ig/{token}.jpg"
+
+            form: dict[str, str] = {"image_url": image_url, "access_token": tok}
+            if fmt == "story":
+                form["media_type"] = "STORIES"
+            else:
+                form["caption"] = caption
+            ok1, d1, err1 = _meta_graph_req(f"https://graph.facebook.com/v21.0/{ig_id}/media", form)
+            if not ok1 or not d1.get("id"):
+                return {"ok": False, "error": err1 or "Meta no devolvió creation_id."}, 400
+            creation_id = str(d1["id"])
+
+            for _ in range(6):
+                time.sleep(2.0)
+                q_st = urllib.parse.urlencode({"fields": "status_code", "access_token": tok})
+                ok_s, ds, _ = _meta_graph_req(f"https://graph.facebook.com/v21.0/{creation_id}?{q_st}")
+                sc = str(ds.get("status_code") or "").upper() if ok_s else ""
+                if sc == "FINISHED":
+                    break
+                if sc == "ERROR":
+                    return {"ok": False, "error": "Meta devolvió ERROR al procesar la imagen."}, 400
+
+            ok2, d2, err2 = _meta_graph_req(
+                f"https://graph.facebook.com/v21.0/{ig_id}/media_publish",
+                {"creation_id": creation_id, "access_token": tok},
+            )
+            if not ok2 or not d2.get("id"):
+                return {"ok": False, "error": err2 or "No se pudo publicar en Instagram."}, 400
+            return {
+                "ok": True,
+                "media_id": str(d2["id"]),
+                "message": "¡Publicado automáticamente en tu Instagram! 🚀📱",
+            }, 200
+        finally:
+            try:
+                img_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
 routes = [
     Route("/", index_page),
     Route("/manifest.json", manifest_json),
     Route("/sw.js", sw_js),
+    Route("/public/ig/{token}.jpg", public_ig_image),
     Route("/api/auth/status", api_auth_status),
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
@@ -3735,6 +3930,8 @@ routes = [
     Route("/api/ai/describe-photo", api_ai_describe_photo, methods=["POST"]),
     Route("/api/ai/enhance-photo", api_ai_enhance_photo, methods=["POST"]),
     Route("/api/ai/instagram-post", api_ai_instagram_post, methods=["POST"]),
+    Route("/api/instagram/detect", api_instagram_detect, methods=["POST"]),
+    Route("/api/instagram/publish", api_instagram_publish, methods=["POST"]),
     Route("/api/ai/usage/reset", api_ai_usage_reset, methods=["POST"]),
     Route("/api/ai/improve-item", api_ai_improve_item, methods=["POST"]),
     Route("/api/ai/best-time", api_ai_best_time, methods=["POST"]),

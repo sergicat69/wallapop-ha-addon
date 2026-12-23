@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.7.0
+- **🚀 Publicación 100 % automática en Instagram (Meta Graph API):** configura tu Token de Meta en *Ajustes → 📱 Instagram automático*, pulsa **🔍 Detectar mi cuenta** y ya podrás publicar **Posts de Feed y Stories** directamente desde tu Raspberry Pi en 1 toque sin abrir Instagram.
+
 ## 2.6.0
 - **📊 Control de saldo y consumo IA en Ajustes:** muestra las últimas 4 letras de tu clave Gemini activa (`...u9dw`), cuántas fotos Nano Banana y textos llevas este mes y el gasto estimado frente a tu saldo prepago (ej. `5,00 €`), con botón para reiniciar el mes.
 - **💧 Sello discreto `FabricadoEn3D` opcional:** estampa automáticamente tu logo y marca en la esquina inferior derecha de las fotos creadas con Nano Banana (tanto en *Publicar* como en *Editar anuncio*).

@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.6.0";
+const CLIENT_VERSION = "2.7.0";
 
 const state = {
   orders3d: [],
@@ -12,6 +12,8 @@ const state = {
   userHash: "",
   igFile: null,
   igUrl: "",
+  igB64: "",
+  igFormat: "feed",
   republishDays: 20,
   conversations: [],
   items: [],
@@ -372,6 +374,13 @@ async function loadSettings() {
   if (data.ai_configured && data.ai_usage) {
     renderAiUsage(data.ai_usage);
   }
+  if ($("#set-ig-token")) {
+    $("#set-ig-token").value = data.ig_configured ? "********" : "";
+    $("#set-ig-account-id").value = data.ig_account_id || "";
+    $("#ig-conn-status").textContent = data.ig_configured
+      ? `✅ Conectado: ${data.ig_username ? `@${data.ig_username}` : data.ig_account_id}`
+      : "Pega tu Token de Meta abajo y pulsa Detectar.";
+  }
   $("#set-auto-reply").checked = Boolean(data.auto_reply_enabled);
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
@@ -437,6 +446,8 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_republish_per_day: Number($("#set-republish-per-day").value || 1),
     auto_republish_use_ai: $("#set-republish-ai").checked,
     ai_budget_eur: Number($("#set-ai-budget")?.value || 5),
+    ig_access_token: $("#set-ig-token")?.value.trim() || "",
+    ig_account_id: $("#set-ig-account-id")?.value.trim() || "",
     poll_interval_minutes: Number($("#set-poll-mins").value || 0),
   };
   if (!$("#ha-alexa-box").classList.contains("hidden")) {
@@ -493,6 +504,29 @@ $("#btn-reset-ai-usage").addEventListener("click", async () => {
   if (data.ok && data.ai_usage) {
     renderAiUsage(data.ai_usage);
     showToast("Contador IA reiniciado ✓");
+  }
+});
+
+$("#btn-detect-ig").addEventListener("click", async () => {
+  const btn = $("#btn-detect-ig");
+  btn.disabled = true;
+  btn.textContent = "🔍 Buscando cuenta profesional...";
+  try {
+    const data = await api("instagram/detect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ access_token: $("#set-ig-token").value.trim() }),
+    });
+    if (data.ok && data.account) {
+      $("#set-ig-account-id").value = data.account.ig_account_id || "";
+      $("#ig-conn-status").textContent = `✅ Conectado: @${data.account.username || data.account.ig_account_id} (${data.account.page_name || "Meta"})`;
+      showToast(`¡Instagram @${data.account.username || "conectado"} listo para publicar! 🚀`, 4500);
+    } else {
+      showToast(data.error || "No se pudo detectar la cuenta de Instagram", 5500);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🔍 Detectar y conectar mi cuenta de Instagram";
   }
 });
 
@@ -2938,6 +2972,8 @@ async function generateIgContent(format, btnEl) {
       }),
     });
     if (data.ok) {
+      state.igFormat = format;
+      state.igB64 = data.image_b64 || "";
       $("#ig-caption").value = data.caption || "";
       if (data.image_b64) {
         const mime = data.mime_type || "image/jpeg";
@@ -2965,6 +3001,35 @@ async function generateIgContent(format, btnEl) {
 
 $("#btn-ig-gen-feed").addEventListener("click", () => generateIgContent("feed", $("#btn-ig-gen-feed")));
 $("#btn-ig-gen-story").addEventListener("click", () => generateIgContent("story", $("#btn-ig-gen-story")));
+
+$("#btn-ig-publish-auto").addEventListener("click", async () => {
+  if (!state.igB64) return showToast("Genera primero una foto arriba");
+  const label = state.igFormat === "story" ? "Story" : "Post de Feed";
+  if (!confirm(`¿Publicar automáticamente este ${label} en tu Instagram ahora?`)) return;
+  const btn = $("#btn-ig-publish-auto");
+  btn.disabled = true;
+  btn.textContent = "🚀 Subiendo a Instagram...";
+  try {
+    const res = await api("instagram/publish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        image_b64: state.igB64,
+        caption: $("#ig-caption").value,
+        format: state.igFormat,
+      }),
+    });
+    if (res.ok) {
+      showToast(res.message || "¡Publicado automáticamente en tu Instagram! 🚀📱", 5000);
+      closeModal("ig-modal");
+    } else {
+      showToast(res.error || "No se pudo publicar en Instagram", 6000);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🚀 Publicar automático en Instagram";
+  }
+});
 
 $("#btn-ig-copy").addEventListener("click", async () => {
   try {

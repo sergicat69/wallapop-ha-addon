@@ -11,7 +11,7 @@
   <link rel="icon" type="image/png" href="./static/app-icon.png?v=1.6.1" />
   <link rel="apple-touch-icon" href="./static/app-icon.png?v=1.6.1" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.6.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.7.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.6</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.7</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -425,6 +425,23 @@
             <button id="btn-test-alexa" type="button" class="btn btn-secondary btn-full">🗣️ Probar voz en Alexa</button>
           </div>
           <button id="btn-save-settings" type="button" class="btn btn-primary btn-full">Guardar IA, auto-piloto y avisos</button>
+        </div>
+
+        <div class="card form-stack">
+          <h3>📱 Instagram automático (Meta API)</h3>
+          <p class="muted small">
+            Publica tus fotos Nano Banana y textos <strong>100 % automático</strong> en tu cuenta Profesional de Instagram desde la Raspberry Pi.
+          </p>
+          <div id="ig-conn-status" class="muted small">No conectado todavía.</div>
+          <label class="field">
+            <span>Token de acceso de Meta (Graph API)</span>
+            <input id="set-ig-token" name="wp_ig_token" type="password" autocomplete="new-password" placeholder="EAA..." />
+          </label>
+          <button id="btn-detect-ig" type="button" class="btn btn-secondary btn-full">🔍 Detectar y conectar mi cuenta de Instagram</button>
+          <label class="field">
+            <span>Instagram Business ID (se rellena solo al detectar)</span>
+            <input id="set-ig-account-id" type="text" placeholder="17841400..." />
+          </label>
         </div>
 
         <div id="autoreply-log-card" class="card form-stack hidden">
@@ -845,9 +862,10 @@
           <span>Texto y hashtags para Instagram</span>
           <textarea id="ig-caption" rows="6"></textarea>
         </label>
+        <button id="btn-ig-publish-auto" type="button" class="btn btn-ai btn-full">🚀 Publicar automático en Instagram</button>
         <div class="row-2">
           <button id="btn-ig-copy" type="button" class="btn btn-secondary">📋 Copiar texto</button>
-          <button id="btn-ig-share" type="button" class="btn btn-primary">📤 Compartir / Guardar</button>
+          <button id="btn-ig-share" type="button" class="btn btn-primary">📤 Compartir manual</button>
         </div>
       </div>
     </div>
@@ -867,6 +885,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.6.0"></script>
+  <script src="./static/app.js?v=2.7.0"></script>
 </body>
 </html>
