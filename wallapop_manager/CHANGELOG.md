@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.8.3
+- **🧵 Gramos de filamento opcionales al publicar con IA:** nuevo campo opcional en *Publicar* para indicar los gramos que gasta la pieza 3D; muestra en vivo el coste estimado de filamento, fabricación y beneficio según tus tarifas 3D, y la IA usa esos datos para calcular un precio mucho más ajustado y rentable (si lo dejas vacío, estima el precio como hasta ahora).
+
 ## 2.8.2
 - **🟢 Monitor de Webs en el Dashboard (Uptime Kuma):** nueva tarjeta automática en la pantalla inicial que muestra en **verde** cada una de tus webs monitorizadas (con ping en ms y días de certificado SSL) o en **rojo** si alguna se cae, más acceso rápido a `status.crgstudio.es`.
 - **🔔 Avisos Push al móvil + Alexa si una web se cae:** vigilancia 24/7 cada minuto en la Raspberry Pi que te envía una notificación al móvil (y aviso en Alexa) al instante si alguna web falla, y otro aviso verde cuando vuelve a estar online.

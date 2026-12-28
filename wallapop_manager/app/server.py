@@ -1802,7 +1802,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.8.2",
+            "version": "2.8.3",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2567,6 +2567,15 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
     form = await request.form()
     upload = form.get("photo")
     hint = str(form.get("hint", "")).strip()
+    grams_raw = str(form.get("grams", "")).strip().replace(",", ".")
+    grams: float | None = None
+    if grams_raw:
+        try:
+            g_val = float(grams_raw)
+            if g_val > 0:
+                grams = round(g_val, 1)
+        except Exception:
+            grams = None
     if not upload or not hasattr(upload, "read"):
         return JSONResponse({"ok": False, "error": "Adjunta primero una foto."}, status_code=400)
     raw = await upload.read()
@@ -2583,6 +2592,39 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
     leaf_map = {c["id"]: c["path"] for c in leaves}
     taxonomy_text = "\n".join(f"{c['id']}: {c['path']}" for c in leaves)
 
+    cost_info: dict[str, Any] | None = None
+    if grams is not None:
+        rates = await anyio.to_thread.run_sync(lambda: _load_orders_3d()["rates"])
+        fil_eur_kg = float(rates.get("filament_eur_kg", 11.0))
+        elec_eur_h = float(rates.get("electricity_eur_h", 0.06))
+        wear_eur_h = float(rates.get("wear_eur_h", 0.15))
+        labor_eur_h = float(rates.get("labor_eur_h", 10.0))
+        pack_eur = float(rates.get("packaging_eur", 0.50))
+
+        c_fil = round((grams / 1000.0) * fil_eur_kg, 2)
+        est_hours = max(0.3, round(grams / 30.0, 1))
+        c_machine = round(est_hours * (elec_eur_h + wear_eur_h), 2)
+        c_labor = round((10.0 / 60.0) * labor_eur_h, 2)
+        total_cost = round(c_fil + c_machine + c_labor + pack_eur, 2)
+        cost_info = {
+            "grams": grams,
+            "filament_eur_kg": fil_eur_kg,
+            "filament_cost": c_fil,
+            "est_hours": est_hours,
+            "machine_cost": c_machine,
+            "labor_cost": c_labor,
+            "packaging_cost": round(pack_eur, 2),
+            "total_cost": total_cost,
+        }
+
+    price_instruction = (
+        "- price: número entero sugerido en euros para venta en Wallapop España de esta pieza impresa en 3D "
+        "(calculado teniendo en cuenta los gramos de filamento y el coste real de producción indicados abajo, "
+        "añadiendo un margen comercial rentable y competitivo para impresión 3D)\n"
+        if cost_info is not None
+        else "- price: número entero sugerido en euros (precio realista de segunda mano en España)\n"
+    )
+
     prompt = (
         "Analiza esta foto de un artículo que quiero vender en Wallapop España. "
         "Elige la subcategoría hoja MÁS EXACTA de la lista oficial de categorías de Wallapop que aparece abajo "
@@ -2595,12 +2637,25 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
         "  3) Cierre cercano indicando envío rápido o recogida en mano y 'Cualquier duda pregúntame sin compromiso 😊'.\n"
         "  4) Última línea con 5 a 8 #hashtags relevantes en español en minúsculas para mejorar búsquedas en Wallapop (ej. #impresion3d #organizador #hogar #regalo).\n"
         "  No inventes medidas ni marcas que no se vean en la foto.\n"
-        "- price: número entero sugerido en euros (precio realista de segunda mano en España)\n"
-        "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
+        + price_instruction
+        + "- condition: uno de ['new', 'as_good_as_new', 'good', 'fair', 'has_given_it_all']\n"
         "- category_leaf_id: string con el ID numérico exacto de la categoría hoja más precisa\n"
         "- category_alternatives: array de hasta 3 IDs numéricos exactos (strings) de las mejores categorías hoja ordenadas de mejor a peor\n"
         "- max_weight_kg: entero entre [1, 2, 5, 10, 20, 30] con el tramo de envío más pequeño/barato donde quepa el objeto (1 = paquete pequeño 0-1kg, 2 = 1-2kg, 5 = mediano 2-5kg, 10 = grande 5-10kg, 20/30 = voluminoso)\n"
     )
+    if cost_info is not None:
+        g_str = str(int(cost_info["grams"])) if cost_info["grams"] == int(cost_info["grams"]) else str(cost_info["grams"])
+        prompt += (
+            f"\nDatos de fabricación 3D del vendedor (ÚSALOS para calcular un precio mucho más preciso):\n"
+            f"- Es una pieza fabricada mediante impresión 3D por el vendedor (usa condition='new' salvo que se indique lo contrario).\n"
+            f"- Consumo real de material: {g_str} g de filamento ({cost_info['filament_eur_kg']:.2f} €/kg → {cost_info['filament_cost']:.2f} €).\n"
+            f"- Coste total estimado de producción: {cost_info['total_cost']:.2f} € "
+            f"(filamento {cost_info['filament_cost']:.2f} € + luz/desgaste ~{cost_info['est_hours']} h: {cost_info['machine_cost']:.2f} € "
+            f"+ ~10 min acabado/gestión: {cost_info['labor_cost']:.2f} € + embalaje {cost_info['packaging_cost']:.2f} €).\n"
+            f"- El precio 'price' (entero en €) debe cubrir cómodamente ese coste real de {cost_info['total_cost']:.2f} € y dejar "
+            f"un beneficio comercial razonable y competitivo en Wallapop España según los {g_str} g, el tamaño, detalle/multicolor visible en la foto y el valor del producto.\n"
+            f"- Ten también en cuenta los {g_str} g para elegir max_weight_kg (si pesa menos de 800 g y es compacto, elige 1).\n"
+        )
     if hint:
         prompt += f"\nNota del vendedor: {hint}\n"
     if taxonomy_text:
@@ -2613,6 +2668,8 @@ async def api_ai_describe_photo(request: Request) -> JSONResponse:
     payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, parts, True)
     if payload.get("ok") and isinstance(payload.get("result"), dict):
         res = payload["result"]
+        if cost_info is not None:
+            res["cost_info"] = cost_info
         cid = str(res.get("category_leaf_id") or "").strip()
         alts_raw = res.get("category_alternatives") or []
         alts: list[dict[str, str]] = []

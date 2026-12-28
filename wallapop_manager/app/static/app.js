@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.8.2";
+const CLIENT_VERSION = "2.8.3";
 
 const state = {
   orders3d: [],
@@ -1670,6 +1670,48 @@ $$("[data-nb-style]").forEach((btn) =>
   })
 );
 
+function updatePublishGramsPreview() {
+  const box = $("#pub-grams-cost");
+  const gramsEl = $("#pub-ai-grams");
+  if (!box || !gramsEl) return;
+  const grams = Number(String(gramsEl.value || "").replace(",", "."));
+  if (!grams || grams <= 0 || Number.isNaN(grams)) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const r = state.rates3d || {};
+  const filRate = Number(r.filament_eur_kg ?? 11);
+  const elecRate = Number(r.electricity_eur_h ?? 0.06);
+  const wearRate = Number(r.wear_eur_h ?? 0.15);
+  const laborRate = Number(r.labor_eur_h ?? 10);
+  const packRate = Number(r.packaging_eur ?? 0.5);
+
+  const cFil = (grams / 1000) * filRate;
+  const estHours = Math.max(0.3, Math.round((grams / 30) * 10) / 10);
+  const cMachine = estHours * (elecRate + wearRate);
+  const cLabor = (10 / 60) * laborRate;
+  const totalCost = cFil + cMachine + cLabor + packRate;
+
+  const priceVal = Number($("#pub-price")?.value || 0);
+  let profitHtml = "";
+  if (priceVal > 0) {
+    const profit = priceVal - totalCost;
+    const cls = profit > 0 ? "accent-txt" : "warn-txt";
+    profitHtml = ` · Beneficio est.: <strong class="${cls}">${profit >= 0 ? "+" : ""}${fmtEur(profit)}</strong>`;
+  }
+  const gLabel = Number.isInteger(grams) ? String(grams) : grams.toFixed(1).replace(".", ",");
+  box.innerHTML = `🧵 <strong>${gLabel} g</strong> · Filamento: <strong>${fmtEur(cFil)}</strong> · Coste est.: <strong>~${fmtEur(totalCost)}</strong>${profitHtml}`;
+  box.classList.remove("hidden");
+}
+
+if ($("#pub-ai-grams")) {
+  $("#pub-ai-grams").addEventListener("input", updatePublishGramsPreview);
+}
+if ($("#pub-price")) {
+  $("#pub-price").addEventListener("input", updatePublishGramsPreview);
+}
+
 $("#btn-ai-photo").addEventListener("click", async () => {
   if (!state.publishPhotos.length) return showToast("Sube primero al menos una foto");
   const btn = $("#btn-ai-photo");
@@ -1680,6 +1722,10 @@ $("#btn-ai-photo").addEventListener("click", async () => {
     const fd = new FormData();
     fd.append("photo", compressed, "photo.jpg");
     fd.append("hint", $("#pub-ai-hint").value.trim());
+    const gramsVal = ($("#pub-ai-grams")?.value || "").trim();
+    if (gramsVal && Number(gramsVal.replace(",", ".")) > 0) {
+      fd.append("grams", gramsVal);
+    }
     const data = await api("ai/describe-photo", { method: "POST", body: fd });
     if (data.ok && data.result) {
       const r = data.result;
@@ -1706,7 +1752,13 @@ $("#btn-ai-photo").addEventListener("click", async () => {
         );
         chipsBox.classList.remove("hidden");
       }
-      showToast("¡Anuncio, #hashtags y categoría rellenados con IA! ✨", 3800);
+      updatePublishGramsPreview();
+      showToast(
+        r.cost_info
+          ? `¡Anuncio rellenado con precio calculado para ${r.cost_info.grams} g! 🧵✨`
+          : "¡Anuncio, #hashtags y categoría rellenados con IA! ✨",
+        3800
+      );
     } else {
       showToast(data.error || "Configura tu clave Gemini en Ajustes", 4500);
     }
@@ -1720,6 +1772,10 @@ function resetPublishForm() {
   $("#publish-form").reset();
   state.publishPhotos = [];
   renderPublishPhotos();
+  if ($("#pub-grams-cost")) {
+    $("#pub-grams-cost").classList.add("hidden");
+    $("#pub-grams-cost").innerHTML = "";
+  }
   $("#pub-cat-search").value = "";
   $("#pub-cat-results").classList.add("hidden");
   $("#pub-cat-ai-chips").classList.add("hidden");
@@ -3276,6 +3332,7 @@ $("#rates-form").addEventListener("submit", async (e) => {
   });
   if (data.ok) {
     state.rates3d = data.rates;
+    updatePublishGramsPreview();
     closeModal("rates-modal");
     showToast("Tarifas de coste actualizadas ✓");
     loadOrders3D();

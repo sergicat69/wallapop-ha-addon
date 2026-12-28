@@ -218,6 +218,28 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
   flex-direction: column;
   gap: 8px;
 }
+.grams-input-wrap { position: relative; display: flex; align-items: center; }
+.grams-input-wrap input { padding-right: 36px; }
+.grams-unit {
+  position: absolute;
+  right: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  pointer-events: none;
+}
+.pub-grams-cost {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.pub-grams-cost strong { color: var(--text); }
+.pub-grams-cost .accent-txt { color: var(--accent); }
+.pub-grams-cost .warn-txt { color: #f5a623; }
 
 .form-stack { display: flex; flex-direction: column; gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
