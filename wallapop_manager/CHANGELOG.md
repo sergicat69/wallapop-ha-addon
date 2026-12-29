@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 2.10.0
+- **📦 Nuevo módulo MakerWorld / Bambu Lab (`📦 .3mf / MW` en Dashboard y en Publicar):**
+  - **📂 Lector de archivos `.3mf`:** sube un `.3mf` de Bambu Studio / MakerWorld y extrae automáticamente cada plato, gramos exactos por color, horas de impresión y su foto de portada.
+  - **📱 Escáner IA de capturas de Bambu Handy / MakerWorld:** sube una captura donde salgan los perfiles (gramos y horas) y elige cuál quieres presupuestar o vender.
+  - **🖨️ Catálogo automático de Bambulina A1:** cada modelo que imprimes en Bambulina se guarda automáticamente con sus gramos reales, horas, colores del AMS y portada.
+  - **🧵 Selector de material Bambu (PLA Basic, PLA Matte, PLA Silk+, PETG HF, Madera/Mármol, TPU) + cálculo de coste real y precio sugerido**, con botones en 1 toque para **`🧮 Presupuesto`** o **`➕ Subir a Wallapop`** (precargando título, gramos, precio, material y foto).
+
 ## 2.9.0
 - **🖨️ Integración en vivo con Bambulina A1 + AMS Lite:** nueva tarjeta en el Dashboard con progreso `%`, capas, tiempo restante, gramos, temperaturas, las **4 bandejas del AMS** con sus colores reales, botón **`📷 Cámara`** en directo y **`+ Pedido 3D`** en 1 toque que rellena pieza, gramos y horas automáticamente.
 - **🎨 Colores del AMS en la IA + avisos de fin/error:** el Auto-piloto IA y las respuestas sugeridas conocen los filamentos cargados en el AMS, y la Raspberry te avisa al instante si Bambulina termina una impresión o salta un error HMS.

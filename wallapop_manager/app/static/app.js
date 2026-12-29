@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.9.0";
+const CLIENT_VERSION = "2.10.0";
 
 const state = {
   orders3d: [],
@@ -123,7 +123,7 @@ function fmtEur(v) {
 }
 
 // --- Modals & Android Back Navigation ---
-const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "calendar-modal", "changelog-modal"];
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "bambu-studio-modal", "calendar-modal", "changelog-modal"];
 
 function openModal(id) {
   const el = $(`#${id}`);
@@ -3576,6 +3576,291 @@ $("#cal-form")?.addEventListener("submit", async (e) => {
 $("#btn-test-ha-notify")?.addEventListener("click", async () => {
   const res = await api("notify/test", { method: "POST" });
   showToast(res.ok ? "📲 Aviso enviado a tu App de Home Assistant ✓" : (res.message || "Error enviando aviso HA"), 3500);
+});
+
+// --- MakerWorld / .3mf / Captura Handy / Catálogo Bambulina ---
+let mwSelected = null;
+
+function switchMwTab(tab) {
+  $$("#mw-tabs .pill").forEach((p) => p.classList.toggle("active", p.dataset.mwTab === tab));
+  ["3mf", "shot", "catalog"].forEach((t) => {
+    const el = $(`#mw-pane-${t}`);
+    if (el) el.classList.toggle("hidden", t !== tab);
+  });
+  if (tab === "catalog") loadBambuCatalog();
+}
+
+function updateMwSelectedCalc() {
+  const box = $("#mw-selected-box");
+  if (!mwSelected || !box) return;
+  box.classList.remove("hidden");
+  const r = state.rates3d || {};
+  const matSel = $("#mw-material");
+  const filRate = Number(matSel.value || r.filament_eur_kg || 12);
+  const matName = matSel.options[matSel.selectedIndex]?.dataset?.name || "PLA";
+  const grams = Number(mwSelected.grams || 0);
+  const hours = Number(mwSelected.hours || 0) || (grams > 0 ? Math.max(0.3, Math.round((grams / 30) * 10) / 10) : 0);
+  const margin = Number($("#mw-margin").value || 10);
+  const labor = 15;
+  const pack = Number(r.packaging_eur ?? 0.5);
+  const cost =
+    (grams / 1000) * filRate +
+    hours * Number(r.electricity_eur_h ?? 0.06) +
+    hours * Number(r.wear_eur_h ?? 0.15) +
+    (labor / 60) * Number(r.labor_eur_h ?? 10) +
+    pack;
+  const suggested = Math.max(3, Math.ceil(cost + margin));
+  mwSelected._calc = { cost, suggested, hours, matName, filRate };
+  $("#mw-sel-title").textContent = mwSelected.title || "Modelo 3D";
+  $("#mw-sel-meta").textContent = `${grams} g · ${hours} h · ${matName}`;
+  $("#mw-cost").textContent = fmtEur(cost);
+  $("#mw-price").textContent = `${suggested} €`;
+}
+
+function selectMwItem(item, cardEl) {
+  mwSelected = item;
+  $$(".mw-item-card").forEach((c) => c.classList.remove("selected"));
+  if (cardEl) cardEl.classList.add("selected");
+  updateMwSelectedCalc();
+}
+
+function openMakerWorldModal(defaultTab = "3mf") {
+  switchMwTab(defaultTab);
+  openModal("bambu-studio-modal");
+}
+
+$("#btn-open-makerworld")?.addEventListener("click", () => openMakerWorldModal("3mf"));
+$("#btn-pub-open-mw")?.addEventListener("click", () => openMakerWorldModal("3mf"));
+$("#bambu-studio-back")?.addEventListener("click", () => closeModal("bambu-studio-modal"));
+$$("#mw-tabs .pill").forEach((p) => p.addEventListener("click", () => switchMwTab(p.dataset.mwTab)));
+$("#mw-material")?.addEventListener("change", updateMwSelectedCalc);
+$("#mw-margin")?.addEventListener("input", updateMwSelectedCalc);
+
+// Tab 1: .3mf upload
+$("#btn-mw-pick-3mf")?.addEventListener("click", () => $("#mw-3mf-file").click());
+$("#mw-3mf-file")?.addEventListener("change", async () => {
+  const file = $("#mw-3mf-file").files?.[0];
+  if (!file) return;
+  const btn = $("#btn-mw-pick-3mf");
+  const box = $("#mw-3mf-results");
+  btn.disabled = true;
+  btn.textContent = "⏳ Leyendo archivo .3mf...";
+  try {
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    const data = await api("bambu/parse-3mf", { method: "POST", body: fd });
+    if (!data.ok) {
+      showToast(data.error || "No se pudo leer el .3mf", 4500);
+      return;
+    }
+    const plates = data.plates || [];
+    const options = [];
+    if (plates.length > 1 && data.total_grams > 0) {
+      options.push({
+        title: `${data.title} (Completo · ${plates.length} platos)`,
+        grams: data.total_grams,
+        hours: data.total_hours,
+        colors: plates.flatMap((p) => p.filaments || []).slice(0, 6),
+        image_b64: plates[0]?.image_b64 || "",
+      });
+    }
+    plates.forEach((p) => {
+      options.push({
+        title: plates.length === 1 ? data.title : `${data.title} · ${p.name}`,
+        grams: p.grams || 0,
+        hours: p.hours || 0,
+        colors: p.filaments || [],
+        image_b64: p.image_b64 || "",
+      });
+    });
+
+    box.innerHTML =
+      (!data.sliced
+        ? `<div class="log-row"><div class="log-warn">⚠️ Este .3mf no está laminado todavía (no trae gramos/horas). Lamínalo en Bambu Studio o usa una captura de Bambu Handy.</div></div>`
+        : "") +
+      options
+        .map((o, idx) => {
+          const thumb = o.image_b64 ? `<img class="mw-item-thumb" src="data:image/jpeg;base64,${o.image_b64}" alt="" />` : "";
+          const cols = (o.colors || [])
+            .map((f) => `<span class="mw-color-chip"><i style="background:${escapeHtml(f.color || "#13c1ac")}"></i>${escapeHtml(f.type || "PLA")} ${f.grams ? `${f.grams}g` : ""}</span>`)
+            .join("");
+          return `
+            <div class="mw-item-card" data-mw-3mf-idx="${idx}">
+              ${thumb}
+              <div class="mw-item-body">
+                <div class="mw-item-title">${escapeHtml(o.title)}</div>
+                <div class="mw-item-sub">🧵 ${o.grams} g · ⏱️ ${o.hours} h</div>
+                ${cols ? `<div class="mw-color-row">${cols}</div>` : ""}
+              </div>
+            </div>`;
+        })
+        .join("");
+    box.classList.remove("hidden");
+    $$("[data-mw-3mf-idx]").forEach((el) => {
+      el.addEventListener("click", () => selectMwItem(options[Number(el.dataset.mw3mfIdx)], el));
+    });
+    if (options.length) {
+      const firstEl = box.querySelector("[data-mw-3mf-idx='0']");
+      selectMwItem(options[0], firstEl);
+    }
+    showToast(`✅ .3mf leído: ${data.total_grams}g · ${data.total_hours}h`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📂 Subir archivo .3mf (Bambu Studio / MakerWorld)";
+    $("#mw-3mf-file").value = "";
+  }
+});
+
+// Tab 2: Captura Handy / MakerWorld
+$("#btn-mw-pick-shot")?.addEventListener("click", () => $("#mw-shot-file").click());
+$("#mw-shot-file")?.addEventListener("change", async () => {
+  const file = $("#mw-shot-file").files?.[0];
+  if (!file) return;
+  const btn = $("#btn-mw-pick-shot");
+  const box = $("#mw-shot-results");
+  btn.disabled = true;
+  btn.textContent = "✨ Leyendo captura con IA...";
+  try {
+    const compressed = await compressImageForAI(file, 1400);
+    const fd = new FormData();
+    fd.append("photo", compressed, "makerworld.jpg");
+    const data = await api("bambu/scan-screenshot", { method: "POST", body: fd });
+    const res = data.ok && data.result ? data.result : null;
+    const profiles = res && Array.isArray(res.profiles) ? res.profiles : [];
+    if (!profiles.length) {
+      showToast(data.error || "No se detectaron perfiles con gramos/horas en la captura", 4500);
+      return;
+    }
+    const items = profiles.map((p) => ({
+      title: profiles.length === 1 ? (res.title || p.name) : `${res.title || "Modelo 3D"} · ${p.name}`,
+      grams: Number(p.grams || 0),
+      hours: Number(p.hours || 0),
+      notes: [res.notes, p.colors, p.material].filter(Boolean).join(" · "),
+      image_file: file,
+    }));
+    box.innerHTML = items
+      .map(
+        (it, idx) => `
+          <div class="mw-item-card" data-mw-shot-idx="${idx}">
+            <div class="mw-item-body">
+              <div class="mw-item-title">${escapeHtml(it.title)}</div>
+              <div class="mw-item-sub">🧵 ${it.grams} g · ⏱️ ${it.hours} h${it.notes ? ` · ${escapeHtml(it.notes)}` : ""}</div>
+            </div>
+          </div>`
+      )
+      .join("");
+    box.classList.remove("hidden");
+    $$("[data-mw-shot-idx]").forEach((el) => {
+      el.addEventListener("click", () => selectMwItem(items[Number(el.dataset.mwShotIdx)], el));
+    });
+    selectMwItem(items[0], box.querySelector("[data-mw-shot-idx='0']"));
+    showToast(`✨ ${items.length} perfil(es) detectado(s)`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📱 Subir captura de MakerWorld / Bambu Handy";
+    $("#mw-shot-file").value = "";
+  }
+});
+
+// Tab 3: Catálogo Bambulina
+async function loadBambuCatalog() {
+  const list = $("#mw-catalog-list");
+  if (!list) return;
+  list.innerHTML = `<div class="muted small">Cargando catálogo de Bambulina...</div>`;
+  const data = await api("bambu/catalog");
+  const items = data.ok ? (data.items || []) : [];
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-card"><h3>Catálogo vacío todavía</h3><p>Cada pieza que imprimas en tu Bambulina A1 se guardará aquí automáticamente con sus gramos, horas y portada.</p></div>`;
+    return;
+  }
+  list.innerHTML = items
+    .map((it, idx) => {
+      const thumb = it.has_image ? `<img class="mw-item-thumb" src="./api/bambu/catalog/${encodeURIComponent(it.id)}/image" alt="" />` : "";
+      const cols = (it.colors || [])
+        .map((c) => `<span class="mw-color-chip"><i style="background:${escapeHtml(c.color || "#13c1ac")}"></i>${escapeHtml(c.name || "PLA")}</span>`)
+        .join("");
+      return `
+        <div class="mw-item-card" data-mw-cat-idx="${idx}">
+          ${thumb}
+          <div class="mw-item-body">
+            <div class="mw-item-title">${escapeHtml(it.title)}</div>
+            <div class="mw-item-sub">🧵 ${it.grams} g · ⏱️ ${it.hours} h</div>
+            ${cols ? `<div class="mw-color-row">${cols}</div>` : ""}
+          </div>
+          <button type="button" class="btn-dismiss-cold" data-mw-cat-del="${escapeHtml(it.id)}" title="Quitar">✕</button>
+        </div>`;
+    })
+    .join("");
+  $$("[data-mw-cat-idx]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const raw = items[Number(el.dataset.mwCatIdx)];
+      selectMwItem(
+        {
+          title: raw.title,
+          grams: raw.grams,
+          hours: raw.hours,
+          notes: (raw.colors || []).map((c) => c.name).join(", "),
+          catalog_img_url: raw.has_image ? `./api/bambu/catalog/${encodeURIComponent(raw.id)}/image` : "",
+        },
+        el
+      );
+    });
+  });
+  $$("[data-mw-cat-del]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await api(`bambu/catalog/${encodeURIComponent(btn.dataset.mwCatDel)}`, { method: "DELETE" });
+      loadBambuCatalog();
+    });
+  });
+}
+
+// Actions: -> Presupuestador or -> Publicar anuncio Wallapop
+$("#btn-mw-to-quote")?.addEventListener("click", () => {
+  if (!mwSelected) return;
+  const c = mwSelected._calc || {};
+  $("#q-title").value = mwSelected.title || "";
+  $("#q-grams").value = Math.round(mwSelected.grams || 0);
+  $("#q-hours").value = Number((c.hours || mwSelected.hours || 0).toFixed(1));
+  $("#q-margin").value = Number($("#mw-margin").value || 10);
+  closeModal("bambu-studio-modal");
+  updateQuoteCalc();
+  openModal("quote-modal");
+});
+
+$("#btn-mw-to-publish")?.addEventListener("click", async () => {
+  if (!mwSelected) return;
+  const c = mwSelected._calc || {};
+  $("#pub-title").value = (mwSelected.title || "").slice(0, 50);
+  $("#pub-price").value = c.suggested || "";
+  $("#pub-ai-grams").value = mwSelected.grams ? Math.round(mwSelected.grams) : "";
+  $("#pub-condition").value = "new";
+  const hintParts = [c.matName ? `Impreso en 3D en ${c.matName}` : "Impreso en 3D", mwSelected.notes || ""].filter(Boolean);
+  $("#pub-ai-hint").value = hintParts.join(" · ");
+
+  // Attach image if extracted from .3mf or Bambulina catalog
+  try {
+    if (mwSelected.image_b64) {
+      const bin = atob(mwSelected.image_b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const f = new File([bytes], `makerworld_${Date.now()}.jpg`, { type: "image/jpeg" });
+      state.publishPhotos.unshift({ file: f, url: URL.createObjectURL(f), source: "ai" });
+      renderPublishPhotos();
+    } else if (mwSelected.catalog_img_url) {
+      const blob = await fetch(mwSelected.catalog_img_url, { credentials: "same-origin" }).then((r) => r.blob());
+      if (blob && blob.size > 500) {
+        const f = new File([blob], `bambulina_${Date.now()}.jpg`, { type: "image/jpeg" });
+        state.publishPhotos.unshift({ file: f, url: URL.createObjectURL(f), source: "ai" });
+        renderPublishPhotos();
+      }
+    }
+  } catch (_) {}
+
+  updatePublishGramsPreview();
+  closeModal("bambu-studio-modal");
+  switchTab("publish");
+  showToast("Datos cargados en Publicar · pulsa ✨ IA o publica directo 🚀", 4000);
 });
 
 // --- Boot ---

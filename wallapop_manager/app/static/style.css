@@ -912,3 +912,33 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .ha-health-row strong { color: var(--text); }
 .ha-health-ok { color: #34d399; font-weight: 700; }
 .ha-health-warn { color: #fca5a5; font-weight: 700; }
+
+/* MakerWorld / .3mf / Catalog picker */
+.mw-item-card {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  cursor: pointer;
+}
+.mw-item-card.selected {
+  border-color: var(--accent);
+  background: rgba(19, 193, 172, 0.12);
+}
+.mw-item-thumb {
+  width: 54px;
+  height: 54px;
+  border-radius: 9px;
+  object-fit: cover;
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.mw-item-body { flex: 1; min-width: 0; }
+.mw-item-title { font-weight: 700; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mw-item-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.mw-color-row { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
+.mw-color-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; }
+.mw-color-chip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }

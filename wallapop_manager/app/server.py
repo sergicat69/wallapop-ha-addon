@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -1877,6 +1879,225 @@ def _check_bambu_alerts_sync() -> None:
     except Exception:
         pass
 
+    _record_bambu_catalog_item_sync(b)
+
+
+BAMBU_CATALOG_PATH = DATA_DIR / "bambu_catalog.json"
+BAMBU_CATALOG_IMG_DIR = DATA_DIR / "bambu_catalog_imgs"
+
+
+def _load_bambu_catalog() -> list[dict[str, Any]]:
+    try:
+        if BAMBU_CATALOG_PATH.exists():
+            data = json.loads(BAMBU_CATALOG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _save_bambu_catalog(items: list[dict[str, Any]]) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        BAMBU_CATALOG_PATH.write_text(json.dumps(items[:80], indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _record_bambu_catalog_item_sync(b: dict[str, Any]) -> None:
+    if not b.get("available"):
+        return
+    raw_name = str(b.get("task_name") or "").strip()
+    grams = round(float(b.get("weight_g") or 0), 1)
+    if not raw_name or grams <= 0:
+        return
+    clean_title = re.sub(r"\.(gcode\.3mf|3mf|gcode)$", "", raw_name, flags=re.I).replace("_", " ").strip()
+    norm_key = re.sub(r"\s+", " ", clean_title.lower())
+    item_id = hashlib.md5(norm_key.encode("utf-8")).hexdigest()[:10]
+    hours = round(float(b.get("total_hours") or b.get("elapsed_h") or 0), 2)
+    trays = [t for t in (b.get("ams_trays") or []) if not t.get("empty")]
+    colors = [
+        {"color": t.get("color", "#4b5563"), "name": t.get("color_name") or t.get("name") or "PLA"}
+        for t in trays
+    ]
+
+    has_img = (BAMBU_CATALOG_IMG_DIR / f"{item_id}.jpg").exists()
+    if not has_img and SUPERVISOR_TOKEN and b.get("cover_entity"):
+        try:
+            url = f"http://supervisor/core/api/image_proxy/{b['cover_entity']}"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                img_bytes = r.read()
+            if img_bytes and len(img_bytes) > 500:
+                BAMBU_CATALOG_IMG_DIR.mkdir(parents=True, exist_ok=True)
+                (BAMBU_CATALOG_IMG_DIR / f"{item_id}.jpg").write_bytes(img_bytes)
+                has_img = True
+        except Exception:
+            pass
+
+    items = _load_bambu_catalog()
+    now_ms = int(time.time() * 1000)
+    existing = next((x for x in items if x.get("id") == item_id), None)
+    if existing:
+        existing["title"] = clean_title
+        existing["grams"] = grams
+        if hours > 0:
+            existing["hours"] = hours
+        if colors:
+            existing["colors"] = colors
+        existing["has_image"] = has_img
+        existing["last_seen_at"] = now_ms
+        items = [existing] + [x for x in items if x.get("id") != item_id]
+    else:
+        items.insert(
+            0,
+            {
+                "id": item_id,
+                "title": clean_title,
+                "raw_task": raw_name,
+                "grams": grams,
+                "hours": hours,
+                "colors": colors,
+                "has_image": has_img,
+                "created_at": now_ms,
+                "last_seen_at": now_ms,
+            },
+        )
+    _save_bambu_catalog(items)
+
+
+def _thumb_bytes_to_b64(raw: bytes) -> str:
+    try:
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        im.thumbnail((640, 640), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=86)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return base64.b64encode(raw).decode("ascii")
+
+
+def _parse_3mf_bytes_sync(raw_bytes: bytes, filename: str) -> tuple[dict[str, Any], int]:
+    clean_name = re.sub(r"\.(gcode\.3mf|3mf)$", "", Path(filename or "modelo.3mf").name, flags=re.I)
+    clean_name = clean_name.replace("_", " ").replace("-", " ").strip() or "Modelo 3D"
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except Exception:
+        return {"ok": False, "error": "El archivo no es un .3mf válido (ZIP)."}, 400
+
+    names = zf.namelist()
+    names_low = {n.lower(): n for n in names}
+    plates: list[dict[str, Any]] = []
+    sliced = False
+
+    def _plate_img_b64(idx: int) -> str:
+        candidates = [
+            f"metadata/plate_{idx}.png",
+            f"metadata/plate_{idx}_small.png",
+            "metadata/thumbnail_middle.png",
+            "metadata/thumbnail_300x300.png",
+            "auxiliaries/.thumbnails/thumbnail_300x300.png",
+        ]
+        for c in candidates:
+            actual = names_low.get(c)
+            if actual:
+                try:
+                    return _thumb_bytes_to_b64(zf.read(actual))
+                except Exception:
+                    pass
+        for n in names:
+            nl = n.lower()
+            if nl.endswith(".png") and ("plate_" in nl or "thumbnail" in nl):
+                try:
+                    return _thumb_bytes_to_b64(zf.read(n))
+                except Exception:
+                    pass
+        return ""
+
+    slice_cfg = names_low.get("metadata/slice_info.config")
+    if slice_cfg:
+        try:
+            root = ET.fromstring(zf.read(slice_cfg))
+            for p_idx, plate_el in enumerate(root.findall(".//plate"), start=1):
+                meta = {m.attrib.get("key", ""): m.attrib.get("value", "") for m in plate_el.findall("metadata")}
+                idx_num = int(meta.get("index") or p_idx)
+                pred_sec = float(meta.get("prediction") or 0)
+                weight_g = float(meta.get("weight") or 0)
+                plate_name = str(meta.get("plate_name") or "").strip()
+                objs = [
+                    str(o.attrib.get("name") or "").strip()
+                    for o in plate_el.findall("object")
+                    if str(o.attrib.get("name") or "").strip()
+                ]
+                fils = []
+                fil_sum = 0.0
+                for f_el in plate_el.findall("filament"):
+                    ug = float(f_el.attrib.get("used_g") or 0)
+                    fil_sum += ug
+                    if ug > 0:
+                        fils.append(
+                            {
+                                "type": str(f_el.attrib.get("type") or "PLA"),
+                                "color": str(f_el.attrib.get("color") or "#13c1ac"),
+                                "grams": round(ug, 1),
+                            }
+                        )
+                if weight_g <= 0 and fil_sum > 0:
+                    weight_g = fil_sum
+                if weight_g > 0 or pred_sec > 0:
+                    sliced = True
+                display_name = plate_name or (objs[0] if objs else f"{clean_name} · Plato {idx_num}")
+                plates.append(
+                    {
+                        "index": idx_num,
+                        "name": display_name[:70],
+                        "grams": round(weight_g, 1),
+                        "hours": round(pred_sec / 3600.0, 2) if pred_sec > 0 else 0.0,
+                        "filaments": fils,
+                        "image_b64": _plate_img_b64(idx_num),
+                    }
+                )
+        except Exception:
+            pass
+
+    if not plates:
+        # Un-sliced .3mf fallback: extract object names & preview thumbnail
+        obj_names: list[str] = []
+        ms_cfg = names_low.get("metadata/model_settings.config")
+        if ms_cfg:
+            try:
+                mroot = ET.fromstring(zf.read(ms_cfg))
+                for m in mroot.findall(".//object/metadata"):
+                    if m.attrib.get("key") == "name" and m.attrib.get("value"):
+                        obj_names.append(str(m.attrib["value"]).strip())
+            except Exception:
+                pass
+        plates.append(
+            {
+                "index": 1,
+                "name": (obj_names[0] if obj_names else clean_name)[:70],
+                "grams": 0.0,
+                "hours": 0.0,
+                "filaments": [],
+                "image_b64": _plate_img_b64(1),
+            }
+        )
+
+    total_g = round(sum(float(p["grams"] or 0) for p in plates), 1)
+    total_h = round(sum(float(p["hours"] or 0) for p in plates), 2)
+    return {
+        "ok": True,
+        "filename": Path(filename or "modelo.3mf").name,
+        "title": clean_name,
+        "sliced": sliced,
+        "total_grams": total_g,
+        "total_hours": total_h,
+        "plates": plates,
+    }, 200
+
 
 def _fetch_ha_system_health_sync() -> dict[str, Any]:
     states = _fetch_ha_states_sync(max_age=30.0)
@@ -2117,7 +2338,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.9.0",
+            "version": "2.10.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4560,8 +4781,85 @@ async def api_uptime(request: Request) -> JSONResponse:
 
 async def api_bambu(request: Request) -> JSONResponse:
     force = request.query_params.get("force") == "1"
-    data = await anyio.to_thread.run_sync(_fetch_bambu_status_sync, 0.0 if force else 8.0)
+
+    def _run():
+        data = _fetch_bambu_status_sync(0.0 if force else 8.0)
+        if data.get("available"):
+            _record_bambu_catalog_item_sync(data)
+        return data
+
+    data = await anyio.to_thread.run_sync(_run)
     return JSONResponse({"ok": True, **data})
+
+
+async def api_bambu_parse_3mf(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("file")
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Adjunta un archivo .3mf de Bambu Studio o MakerWorld."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "El archivo .3mf está vacío."}, status_code=400)
+    fname = str(getattr(upload, "filename", "modelo.3mf") or "modelo.3mf")
+    payload, status = await anyio.to_thread.run_sync(_parse_3mf_bytes_sync, raw, fname)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_bambu_scan_screenshot(request: Request) -> JSONResponse:
+    form = await request.form()
+    upload = form.get("photo")
+    if not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Adjunta una captura de MakerWorld o Bambu Handy."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+    mime = getattr(upload, "content_type", None) or "image/jpeg"
+    b64 = base64.b64encode(raw).decode("ascii")
+
+    prompt = (
+        "Analiza esta captura de pantalla de MakerWorld, Bambu Handy o Bambu Studio.\n"
+        "Extrae el nombre del modelo 3D y TODOS los perfiles de impresión o platos visibles con su consumo de filamento (en gramos) y tiempo de impresión (en horas decimales, por ejemplo 4h 30m -> 4.5, 45m -> 0.75).\n"
+        "Devuelve EXCLUSIVAMENTE un JSON con:\n"
+        "- title: título limpio y comercial en español del modelo 3D (máx. 50 caracteres)\n"
+        "- notes: breve descripción de 1 frase de qué es el modelo\n"
+        "- profiles: lista de objetos con:\n"
+        "    - name: nombre del perfil o plato (ej. 'Perfil estándar A1', 'Versión grande', etc.)\n"
+        "    - grams: número con los gramos totales de filamento (ej. 145.5; si no aparece pon 0)\n"
+        "    - hours: número con las horas totales de impresión en decimal (ej. 3.5; si no aparece pon 0)\n"
+        "    - material: tipo de filamento si sale (ej. 'PLA', 'PETG', o 'PLA')\n"
+        "    - colors: texto corto si se ven colores o número de colores (ej. '3 colores', 'Negro', o '')\n"
+    )
+    parts = [
+        {"inlineData": {"mimeType": mime, "data": b64}},
+        {"text": prompt},
+    ]
+    payload, status = await anyio.to_thread.run_sync(_call_gemini_sync, parts, True)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_bambu_catalog_list(request: Request) -> JSONResponse:
+    items = await anyio.to_thread.run_sync(_load_bambu_catalog)
+    return JSONResponse({"ok": True, "items": items})
+
+
+async def api_bambu_catalog_image(request: Request) -> Response:
+    item_id = re.sub(r"[^a-zA-Z0-9_-]", "", request.path_params["item_id"])
+    p = BAMBU_CATALOG_IMG_DIR / f"{item_id}.jpg"
+    if not p.exists():
+        return Response(status_code=404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+
+
+async def api_bambu_catalog_delete(request: Request) -> JSONResponse:
+    item_id = request.path_params["item_id"]
+
+    def _run():
+        items = [x for x in _load_bambu_catalog() if x.get("id") != item_id]
+        _save_bambu_catalog(items)
+        (BAMBU_CATALOG_IMG_DIR / f"{item_id}.jpg").unlink(missing_ok=True)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
 
 
 async def api_bambu_image(request: Request) -> Response:
@@ -4633,6 +4931,11 @@ routes = [
     Route("/api/uptime", api_uptime),
     Route("/api/bambu", api_bambu),
     Route("/api/bambu/image", api_bambu_image),
+    Route("/api/bambu/parse-3mf", api_bambu_parse_3mf, methods=["POST"]),
+    Route("/api/bambu/scan-screenshot", api_bambu_scan_screenshot, methods=["POST"]),
+    Route("/api/bambu/catalog", api_bambu_catalog_list),
+    Route("/api/bambu/catalog/{item_id}/image", api_bambu_catalog_image),
+    Route("/api/bambu/catalog/{item_id}", api_bambu_catalog_delete, methods=["DELETE"]),
     Route("/api/ha/system-health", api_ha_system_health),
     Route("/api/ha/calendar/event", api_ha_calendar_event, methods=["POST"]),
     Route("/api/changelog", api_changelog),
