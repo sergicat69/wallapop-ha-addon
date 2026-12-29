@@ -145,6 +145,8 @@ code { background: var(--surface-2); padding: 2px 5px; border-radius: 5px; font-
   display: flex;
   gap: 7px;
   overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
   margin-bottom: 12px;
   padding-bottom: 2px;
 }

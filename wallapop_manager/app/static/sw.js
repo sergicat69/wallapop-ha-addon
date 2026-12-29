@@ -1,4 +1,4 @@
-const CACHE_NAME = "wp-mgr-v2-8-3";
+const CACHE_NAME = "wp-mgr-v2-8-4";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
@@ -18,6 +18,9 @@ self.addEventListener("push", (e) => {
       body: data.body,
       icon: "./static/app-icon.png?v=1.6.1",
       badge: "./static/badge-w.png?v=2.0.0",
+      tag: data.conv_id ? `wp-chat-${data.conv_id}` : `wp-mgr-${Date.now()}`,
+      renotify: true,
+      silent: false,
       vibrate: [150, 80, 150],
       data: { url: data.url || "./", conv_id: data.conv_id || "" },
     }),

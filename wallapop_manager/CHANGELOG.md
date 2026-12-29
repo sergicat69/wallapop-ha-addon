@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 2.8.4
+- **💼 Fix visual en Panel Empresarial:** corregido el recorte/aplastamiento de la barra de pestañas (`📦 Ventas`, `📅 Cola`, `📊 Trimestres`, etc.) cuando el contenido hacía scroll vertical.
+- **📱 WhatsApp / teléfono en chats (`641112426`):** tanto el Auto-piloto IA como las respuestas sugeridas ahora pueden facilitar automáticamente tu número `641112426` cuando un comprador lo pide, y se añade el botón rápido **`📱 WhatsApp`** en el chat.
+- **🔔 Notificaciones con el móvil bloqueado:** Web Push ahora se envía con prioridad alta (`Urgency: high` + `ttl: 86400`) y `renotify` en el Service Worker para despertar el móvil bloqueado, además de soporte de prioridad alta en avisos de Home Assistant (`notify_service`) si lo configuras como respaldo.
+
 ## 2.8.3
 - **🧵 Gramos de filamento opcionales al publicar con IA:** nuevo campo opcional en *Publicar* para indicar los gramos que gasta la pieza 3D; muestra en vivo el coste estimado de filamento, fabricación y beneficio según tus tarifas 3D, y la IA usa esos datos para calcular un precio mucho más ajustado y rentable (si lo dejas vacío, estima el precio como hasta ahora).
 

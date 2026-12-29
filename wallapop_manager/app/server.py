@@ -165,7 +165,8 @@ def _auto_reply_uncertain_mode() -> str:
 def _seller_rules() -> str:
     default_rules = (
         "Recogida en mano en Santa Perpètua de Mogoda y también hago envíos por Wallapop. "
-        "Precios bastante ajustados: no aceptar rebajas fuertes sin consultarme."
+        "Precios bastante ajustados: no aceptar rebajas fuertes sin consultarme. "
+        "Si piden mi WhatsApp o teléfono, facilítales el 641112426."
     )
     return str(_load_settings().get("seller_rules") or default_rules).strip()
 
@@ -277,6 +278,8 @@ def _send_webpush_sync(title: str, body: str, conv_id: str = "", badge_count: in
                 data=payload,
                 vapid_private_key=priv_b64,
                 vapid_claims={"sub": "mailto:wallapop@crgstudio.es"},
+                ttl=86400,
+                headers={"Urgency": "high"},
             )
             sent += 1
             kept.append(sub)
@@ -338,6 +341,11 @@ def _notify_all_sync(
         _send_webpush_sync(title, message, conv_id=conv_id, badge_count=badge_count)
     except Exception:
         pass
+    if _notify_service() and SUPERVISOR_TOKEN:
+        try:
+            _send_ha_notification_sync(title, message)
+        except Exception:
+            pass
     if alexa_text and _alexa_service() and SUPERVISOR_TOKEN:
         if is_sale or _alexa_mode() == "all":
             _send_alexa_tts_sync(alexa_text)
@@ -956,7 +964,13 @@ def _send_ha_notification_sync(title: str, message: str) -> tuple[bool, str]:
         {
             "title": title,
             "message": message,
-            "data": {"clickAction": "/7bc1c79c_wallapop_manager", "url": "/7bc1c79c_wallapop_manager"},
+            "data": {
+                "clickAction": "/7bc1c79c_wallapop_manager",
+                "url": "/7bc1c79c_wallapop_manager",
+                "ttl": 0,
+                "priority": "high",
+                "push": {"interruption-level": "time-sensitive"},
+            },
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -1020,6 +1034,7 @@ def _decide_auto_reply_sync(
         "Clasifica en EXACTAMENTE uno de estos 3 valores para 'decision':\n"
         "1. 'reply': SOLO si estás 100% seguro de la respuesta según el anuncio o las reglas del vendedor "
         "(por ejemplo: sigue disponible, sí hago envíos, se recoge en la ciudad indicada, o un dato que aparece explícitamente en la descripción). "
+        "Si el comprador pide tu número de teléfono o WhatsApp para hablar o enviarte detalles/fotos, respóndele amablemente facilitándole tu WhatsApp/teléfono: 641112426. "
         + (
             f"Si el comprador regatea y su oferta está dentro de un descuento máximo del {int(_load_settings().get('negotiation_max_pct') or 0)}% sobre {item_price} €, puedes responder amablemente aceptando o proponiendo cerrar el trato por Wallapop. "
             if int(_load_settings().get("negotiation_max_pct") or 0) > 0
@@ -1028,7 +1043,7 @@ def _decide_auto_reply_sync(
         + "Si el artículo es de impresión 3D y encaja de forma natural, puedes ofrecer personalización de color o pack de varias unidades con descuento (sin sonar forzado).\n"
         "2. 'check_and_confirm': Si el comprador pregunta un detalle físico, de estado, medidas, piezas o accesorios concretos "
         "(como si incluye monedas, cables, caja, medidas exactas, etc.) que NO está seguro en la descripción y requiere que el vendedor lo revise en casa.\n"
-        "3. 'escalate': Si es una oferta/regateo fuerte fuera de margen, queja, petición de WhatsApp/pago externo, conversación ambigua o cualquier cosa delicada.\n\n"
+        "3. 'escalate': Si es una oferta/regateo fuerte fuera de margen, queja, petición de pago externo sospechoso, conversación ambigua o cualquier cosa delicada.\n\n"
         "Devuelve EXCLUSIVAMENTE un JSON con:\n"
         "- decision: 'reply' | 'check_and_confirm' | 'escalate'\n"
         "- reply_text: texto corto, natural y cercano en español de España (1-2 frases, sin comillas). "
@@ -1046,7 +1061,8 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
     auto_on = _auto_reply_enabled() and _ai_active()
     webpush_subs = len((_load_or_create_webpush().get("subscriptions") or [])) if _WEBPUSH_LIB_OK else 0
     alexa_on = bool(_alexa_service() and SUPERVISOR_TOKEN)
-    notify_on = webpush_subs > 0 or alexa_on
+    ha_notify_on = bool(_notify_service() and SUPERVISOR_TOKEN)
+    notify_on = webpush_subs > 0 or alexa_on or ha_notify_on
     if not auto_on and not notify_on and not force_check:
         return {"ok": True, "checked": 0, "actions": []}
     info = session_info()
@@ -1688,7 +1704,7 @@ async def _background_watcher() -> None:
             last_metrics_warm = time.time()
         mins = _poll_minutes()
         has_push = bool(_WEBPUSH_LIB_OK and (_load_or_create_webpush().get("subscriptions") or []))
-        if mins > 0 or _auto_reply_enabled() or has_push or bool(_alexa_service()):
+        if mins > 0 or _auto_reply_enabled() or has_push or bool(_alexa_service()) or bool(_notify_service()):
             interval = max(60, (mins if mins > 0 else 2) * 60)
             if time.time() - last_chat_poll >= interval:
                 await anyio.to_thread.run_sync(_poll_once_sync, False)
@@ -1802,7 +1818,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.8.3",
+            "version": "2.8.4",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2518,6 +2534,7 @@ async def api_ai_suggest(request: Request) -> JSONResponse:
     prompt = (
         f"Eres el vendedor de '{item_title}' ({item_price} €) en Wallapop (España). "
         f"{tone_desc} "
+        "Si el comprador pide tu WhatsApp o número de teléfono, puedes facilitarle el 641112426. "
         "Redacta una respuesta corta (1-2 frases), natural y lista para enviar en español de España, "
         "sin comillas ni explicaciones.\n"
     )
