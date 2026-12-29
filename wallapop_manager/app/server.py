@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1024,12 +1024,15 @@ def _decide_auto_reply_sync(
         if m.get("text")
     )
     rules = _seller_rules()
+    ams_colors = _bambu_ams_colors_summary_sync()
+    ams_block = f"Colores/filamentos cargados ahora mismo en la impresora 3D (AMS): {ams_colors}\n" if ams_colors else ""
     prompt = (
         "Eres el asistente de un vendedor particular en Wallapop España. "
         "Analiza el último mensaje del comprador y decide qué hacer.\n\n"
         f"Artículo: {item_title} ({item_price} €)\n"
         f"Descripción del anuncio: {item_description or '(no disponible)'}\n"
-        f"Reglas del vendedor: {rules}\n\n"
+        f"Reglas del vendedor: {rules}\n"
+        f"{ams_block}\n"
         f"Conversación reciente:\n{transcript}\n\n"
         "Clasifica en EXACTAMENTE uno de estos 3 valores para 'decision':\n"
         "1. 'reply': SOLO si estás 100% seguro de la respuesta según el anuncio o las reglas del vendedor "
@@ -1687,6 +1690,301 @@ def _check_uptime_alerts_sync() -> None:
         pass
 
 
+_HA_STATES_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
+_AMS_SUMMARY_CACHE: tuple[float, str] = (0.0, "")
+
+
+def _fetch_ha_states_sync(max_age: float = 10.0) -> list[dict[str, Any]]:
+    global _HA_STATES_CACHE
+    if not SUPERVISOR_TOKEN:
+        return []
+    now = time.time()
+    if _HA_STATES_CACHE[1] and (now - _HA_STATES_CACHE[0]) < max_age:
+        return _HA_STATES_CACHE[1]
+    try:
+        req = urllib.request.Request(
+            "http://supervisor/core/api/states",
+            headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as r:
+            if r.status == 200:
+                states = json.loads(r.read().decode("utf-8"))
+                if isinstance(states, list):
+                    _HA_STATES_CACHE = (now, states)
+                    return states
+    except Exception:
+        pass
+    return _HA_STATES_CACHE[1] if _HA_STATES_CACHE[1] else []
+
+
+def _fetch_bambu_status_sync(max_age: float = 10.0) -> dict[str, Any]:
+    states = _fetch_ha_states_sync(max_age=max_age)
+    if not states:
+        return {"available": False}
+    by_id = {str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)}
+
+    prefix = ""
+    for eid in by_id:
+        if eid.startswith("sensor.") and (eid.endswith("_progreso_de_la_impresion") or eid.endswith("_print_progress")):
+            prefix = eid.split(".", 1)[1]
+            for suf in ("_progreso_de_la_impresion", "_print_progress"):
+                if prefix.endswith(suf):
+                    prefix = prefix[: -len(suf)]
+                    break
+            break
+    if not prefix:
+        return {"available": False}
+
+    def _get(dom: str, *sufs: str) -> dict[str, Any] | None:
+        for suf in sufs:
+            st = by_id.get(f"{dom}.{prefix}_{suf}")
+            if st is not None:
+                return st
+        return None
+
+    def _val(dom: str, *sufs: str, default: str = "") -> str:
+        st = _get(dom, *sufs)
+        if not st:
+            return default
+        v = str(st.get("state") or "").strip()
+        return default if v in ("unknown", "unavailable", "None", "") else v
+
+    def _num(dom: str, *sufs: str) -> float | None:
+        v = _val(dom, *sufs)
+        try:
+            return round(float(v), 2) if v != "" else None
+        except Exception:
+            return None
+
+    trays: list[dict[str, Any]] = []
+    for slot in range(1, 5):
+        st = _get("sensor", f"ams_1_bandeja_{slot}", f"ams_1_tray_{slot}")
+        if not st:
+            continue
+        attrs = st.get("attributes") or {}
+        raw_col = str(attrs.get("color") or "").strip()
+        hex_col = f"#{raw_col.lstrip('#')[:6]}" if len(raw_col.lstrip("#")) >= 6 else "#4b5563"
+        empty = bool(attrs.get("empty", False)) or str(st.get("state") or "").lower() == "empty"
+        trays.append(
+            {
+                "slot": slot,
+                "name": str(attrs.get("name") or st.get("state") or "Vacía"),
+                "type": str(attrs.get("type") or ""),
+                "color": hex_col,
+                "color_name": str(attrs.get("color_name") or ""),
+                "active": bool(attrs.get("active", False) or attrs.get("in_extruder", False)),
+                "empty": empty,
+                "remain": attrs.get("remain"),
+            }
+        )
+
+    cover_eid = f"image.{prefix}_imagen_de_portada" if f"image.{prefix}_imagen_de_portada" in by_id else ""
+    cam_eid = f"camera.{prefix}_camara" if f"camera.{prefix}_camara" in by_id else ""
+    if not cam_eid and f"camera.{prefix}_camera" in by_id:
+        cam_eid = f"camera.{prefix}_camera"
+
+    elapsed_h = _num("sensor", "imprimir_tiempo_transcurrido", "elapsed_time") or 0.0
+    rem_h = _num("sensor", "tiempo_restante", "remaining_time") or 0.0
+    prog = _num("sensor", "progreso_de_la_impresion", "print_progress")
+
+    return {
+        "available": True,
+        "prefix": prefix,
+        "name": _val("sensor", "nombre_de_la_impresora", "printer_name", default="Bambulina A1"),
+        "online": _val("binary_sensor", "en_linea", "online", default="off") == "on",
+        "state": _val("sensor", "estado_actual", "current_stage", default="idle").lower(),
+        "print_status": _val("sensor", "estado_de_la_impresion", "print_status", default="idle").lower(),
+        "task_name": _val("sensor", "nombre_de_la_tarea", "task_name", default=""),
+        "progress": int(round(prog)) if prog is not None else 0,
+        "layer_current": int(round(_num("sensor", "capa_actual", "current_layer") or 0)),
+        "layer_total": int(round(_num("sensor", "cantidad_total_de_capas", "total_layer_count") or 0)),
+        "weight_g": _num("sensor", "peso_de_la_impresion", "print_weight") or 0.0,
+        "elapsed_h": round(elapsed_h, 2),
+        "remaining_h": round(rem_h, 2),
+        "total_hours": round(elapsed_h + rem_h, 2),
+        "finish_time": _val("sensor", "tiempo_de_finalizacion", "end_time", default=""),
+        "nozzle_temp": _num("sensor", "temperatura_de_la_boquilla", "nozzle_temperature"),
+        "bed_temp": _num("sensor", "temperatura_de_la_cama", "bed_temperature"),
+        "print_error": _val("binary_sensor", "error_de_la_impresion", "print_error", default="off") == "on",
+        "hms_error": _val("binary_sensor", "errores_hms", "hms_errors", default="off") == "on",
+        "ams_trays": trays,
+        "cover_entity": cover_eid,
+        "camera_entity": cam_eid,
+    }
+
+
+def _bambu_ams_colors_summary_sync() -> str:
+    global _AMS_SUMMARY_CACHE
+    now = time.time()
+    if _AMS_SUMMARY_CACHE[1] and (now - _AMS_SUMMARY_CACHE[0]) < 300:
+        return _AMS_SUMMARY_CACHE[1]
+    try:
+        b = _fetch_bambu_status_sync(max_age=60.0)
+        trays = b.get("ams_trays") or []
+        parts = []
+        for t in trays:
+            if t.get("empty"):
+                continue
+            cname = t.get("color_name") or ""
+            mat = t.get("name") or t.get("type") or "PLA"
+            parts.append(f"Bandeja {t['slot']}: {mat}" + (f" ({cname})" if cname else ""))
+        summary = ", ".join(parts)
+        _AMS_SUMMARY_CACHE = (now, summary)
+        return summary
+    except Exception:
+        return ""
+
+
+def _check_bambu_alerts_sync() -> None:
+    b = _fetch_bambu_status_sync(max_age=15.0)
+    if not b.get("available"):
+        return
+    state_path = DATA_DIR / "bambu_state.json"
+    prev: dict[str, Any] = {}
+    try:
+        if state_path.exists():
+            prev = json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception:
+        prev = {}
+
+    cur_status = str(b.get("print_status") or b.get("state") or "idle").lower()
+    cur_err = bool(b.get("print_error") or b.get("hms_error"))
+    task_name = str(b.get("task_name") or "Impresión 3D")
+
+    if prev:
+        prev_status = str(prev.get("print_status") or "").lower()
+        prev_err = bool(prev.get("error", False))
+        if cur_err and not prev_err:
+            _notify_all_sync(
+                "🚨 Error en Bambulina A1",
+                f"Revisa la impresión «{task_name}» (error HMS o de impresión detectado).",
+                alexa_text=f"Atención, Bambulina ha detectado un error imprimiendo {task_name}.",
+            )
+        if prev_status in ("running", "printing", "prepare") and cur_status in ("finish", "finished", "idle") and int(b.get("progress") or 0) >= 99:
+            w = b.get("weight_g") or 0
+            _notify_all_sync(
+                f"✅ ¡Impresión terminada! · {task_name}",
+                f"Bambulina ha terminado «{task_name}» ({w:.0f} g). Ya puedes avisar al cliente o pasarla a Pedido 3D.",
+                alexa_text=f"Bambulina ha terminado de imprimir {task_name}.",
+            )
+
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(
+            json.dumps({"print_status": cur_status, "error": cur_err, "task_name": task_name}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _fetch_ha_system_health_sync() -> dict[str, Any]:
+    states = _fetch_ha_states_sync(max_age=30.0)
+    if not states:
+        return {"available": False}
+    by_id = {str(s.get("entity_id") or ""): s for s in states if isinstance(s, dict)}
+
+    # 1) Google Drive Backup / HA Backup
+    backup_info: dict[str, Any] | None = None
+    b_st = by_id.get("sensor.backup_state")
+    b_stale = by_id.get("binary_sensor.backups_stale")
+    if b_st:
+        attrs = b_st.get("attributes") or {}
+        backup_info = {
+            "state": str(b_st.get("state") or "unknown"),
+            "stale": bool(b_stale and str(b_stale.get("state") or "").lower() == "on"),
+            "last_backup": str(attrs.get("last_backup") or ""),
+            "backups_drive": attrs.get("backups_in_google_drive"),
+            "size_drive": str(attrs.get("size_in_google_drive") or ""),
+            "free_drive": str(attrs.get("free_space_in_google_drive") or ""),
+        }
+
+    # 2) Studio / printer smart plugs energy (mss315 etc.)
+    plugs: list[dict[str, Any]] = []
+    for eid, st in by_id.items():
+        if not eid.startswith("sensor.") or "_power_w_" not in eid:
+            continue
+        fname = str((st.get("attributes") or {}).get("friendly_name") or eid)
+        low = (eid + " " + fname).lower()
+        if not any(k in low for k in ("estudio", "bambu", "impresora", "3d")):
+            continue
+        try:
+            watts = round(float(st.get("state") or 0), 1)
+        except Exception:
+            watts = 0.0
+        kwh_eid = eid.replace("_power_w_", "_energy_kwh_")
+        kwh_st = by_id.get(kwh_eid)
+        try:
+            kwh = round(float(kwh_st.get("state") or 0), 3) if kwh_st else 0.0
+        except Exception:
+            kwh = 0.0
+        clean_name = re.sub(r"\s*\(mss315\).*$", "", fname, flags=re.I).strip() or fname
+        plugs.append({"name": clean_name, "watts": watts, "kwh": kwh})
+
+    return {
+        "available": bool(backup_info or plugs),
+        "backup": backup_info,
+        "plugs": plugs,
+    }
+
+
+def _create_ha_calendar_event_sync(
+    summary: str,
+    start_dt: str,
+    end_dt: str,
+    description: str = "",
+    location: str = "",
+    calendar_id: str = "",
+) -> tuple[bool, str]:
+    if not SUPERVISOR_TOKEN:
+        return False, "Home Assistant Supervisor no disponible."
+    cal_entity = calendar_id.strip()
+    if not cal_entity:
+        states = _fetch_ha_states_sync(max_age=60.0)
+        for s in states:
+            eid = str(s.get("entity_id") or "")
+            if eid == "calendar.sergibeltran91_gmail_com":
+                cal_entity = eid
+                break
+        if not cal_entity:
+            for s in states:
+                eid = str(s.get("entity_id") or "")
+                feats = int((s.get("attributes") or {}).get("supported_features") or 0)
+                if eid.startswith("calendar.") and (feats & 1):
+                    cal_entity = eid
+                    break
+    if not cal_entity:
+        return False, "No se encontró ningún calendario editable en Home Assistant."
+
+    payload = {
+        "entity_id": cal_entity,
+        "summary": summary,
+        "start_date_time": start_dt,
+        "end_date_time": end_dt,
+    }
+    if description:
+        payload["description"] = description
+    if location:
+        payload["location"] = location
+
+    req = urllib.request.Request(
+        "http://supervisor/core/api/services/calendar/create_event",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            if 200 <= r.status < 300:
+                return True, f"Evento guardado en {cal_entity}"
+            return False, f"Home Assistant devolvió HTTP {r.status}"
+    except Exception as exc:
+        return False, str(exc)
+
+
 async def _background_watcher() -> None:
     last_chat_poll = 0.0
     last_metrics_warm = 0.0
@@ -1698,6 +1996,7 @@ async def _background_watcher() -> None:
         await anyio.to_thread.run_sync(_run_auto_republish_once_sync, False)
         if time.time() - last_uptime_check >= 60:
             await anyio.to_thread.run_sync(_check_uptime_alerts_sync)
+            await anyio.to_thread.run_sync(_check_bambu_alerts_sync)
             last_uptime_check = time.time()
         if time.time() - last_metrics_warm >= 900:
             await anyio.to_thread.run_sync(_prewarm_items_metrics_sync)
@@ -1818,7 +2117,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.8.4",
+            "version": "2.9.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -1867,6 +2166,7 @@ async def api_settings_get(request: Request) -> JSONResponse:
             "auto_republish_use_ai": rep_cfg["use_ai"],
             "auto_republish_logs": (rep_st.get("logs") or [])[:10],
             "poll_interval_minutes": _poll_minutes(),
+            "notify_service": _notify_service(),
             "alexa_service": _alexa_service(),
             "alexa_mode": _alexa_mode(),
             "alexa_start_hour": start_h,
@@ -2531,9 +2831,12 @@ async def api_ai_suggest(request: Request) -> JSONResponse:
         if m.get("text")
     )
     tone_desc = _TONE_PROMPTS.get(tone, _TONE_PROMPTS["amable"])
+    ams_colors = await anyio.to_thread.run_sync(_bambu_ams_colors_summary_sync)
+    ams_hint = f"Colores/filamentos disponibles ahora en la impresora 3D: {ams_colors}. " if ams_colors else ""
     prompt = (
         f"Eres el vendedor de '{item_title}' ({item_price} €) en Wallapop (España). "
         f"{tone_desc} "
+        f"{ams_hint}"
         "Si el comprador pide tu WhatsApp o número de teléfono, puedes facilitarle el 641112426. "
         "Redacta una respuesta corta (1-2 frases), natural y lista para enviar en español de España, "
         "sin comillas ni explicaciones.\n"
@@ -4255,6 +4558,69 @@ async def api_uptime(request: Request) -> JSONResponse:
     return JSONResponse(await anyio.to_thread.run_sync(_run))
 
 
+async def api_bambu(request: Request) -> JSONResponse:
+    force = request.query_params.get("force") == "1"
+    data = await anyio.to_thread.run_sync(_fetch_bambu_status_sync, 0.0 if force else 8.0)
+    return JSONResponse({"ok": True, **data})
+
+
+async def api_bambu_image(request: Request) -> Response:
+    kind = str(request.query_params.get("kind") or "cover").strip().lower()
+
+    def _run() -> tuple[bytes, str] | None:
+        if not SUPERVISOR_TOKEN:
+            return None
+        b = _fetch_bambu_status_sync(max_age=30.0)
+        if not b.get("available"):
+            return None
+        if kind == "camera" and b.get("camera_entity"):
+            url = f"http://supervisor/core/api/camera_proxy/{b['camera_entity']}"
+        elif b.get("cover_entity"):
+            url = f"http://supervisor/core/api/image_proxy/{b['cover_entity']}"
+        else:
+            return None
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {SUPERVISOR_TOKEN}"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                ctype = r.headers.get("Content-Type") or "image/jpeg"
+                return r.read(), ctype
+        except Exception:
+            return None
+
+    res = await anyio.to_thread.run_sync(_run)
+    if not res:
+        return Response(status_code=404)
+    return Response(res[0], media_type=res[1], headers={"Cache-Control": "no-store"})
+
+
+async def api_ha_system_health(request: Request) -> JSONResponse:
+    data = await anyio.to_thread.run_sync(_fetch_ha_system_health_sync)
+    return JSONResponse({"ok": True, **data})
+
+
+async def api_ha_calendar_event(request: Request) -> JSONResponse:
+    body = await request.json()
+    summary = str(body.get("summary") or "").strip()
+    start_raw = str(body.get("start_at") or "").strip()
+    duration_min = max(15, min(240, int(body.get("duration_min") or 30)))
+    description = str(body.get("description") or "").strip()
+    location = str(body.get("location") or "").strip()
+    if not summary or not start_raw:
+        return JSONResponse({"ok": False, "error": "Indica título y fecha/hora de la entrega."}, status_code=400)
+    try:
+        dt_start = datetime.fromisoformat(start_raw)
+        dt_end = dt_start + timedelta(minutes=duration_min)
+        start_str = dt_start.strftime("%Y-%m-%d %H:%M:%S")
+        end_str = dt_end.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Formato de fecha/hora inválido."}, status_code=400)
+
+    ok, msg = await anyio.to_thread.run_sync(
+        _create_ha_calendar_event_sync, summary, start_str, end_str, description, location, ""
+    )
+    return JSONResponse({"ok": ok, "message": msg}, status_code=(200 if ok else 400))
+
+
 routes = [
     Route("/", index_page),
     Route("/manifest.json", manifest_json),
@@ -4265,6 +4631,10 @@ routes = [
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/status", api_status),
     Route("/api/uptime", api_uptime),
+    Route("/api/bambu", api_bambu),
+    Route("/api/bambu/image", api_bambu_image),
+    Route("/api/ha/system-health", api_ha_system_health),
+    Route("/api/ha/calendar/event", api_ha_calendar_event, methods=["POST"]),
     Route("/api/changelog", api_changelog),
     Route("/api/settings", api_settings_get),
     Route("/api/settings", api_settings_save, methods=["POST"]),

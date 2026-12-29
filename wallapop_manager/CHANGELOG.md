@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 2.9.0
+- **🖨️ Integración en vivo con Bambulina A1 + AMS Lite:** nueva tarjeta en el Dashboard con progreso `%`, capas, tiempo restante, gramos, temperaturas, las **4 bandejas del AMS** con sus colores reales, botón **`📷 Cámara`** en directo y **`+ Pedido 3D`** en 1 toque que rellena pieza, gramos y horas automáticamente.
+- **🎨 Colores del AMS en la IA + avisos de fin/error:** el Auto-piloto IA y las respuestas sugeridas conocen los filamentos cargados en el AMS, y la Raspberry te avisa al instante si Bambulina termina una impresión o salta un error HMS.
+- **📲 Respaldo nativo en Pixel 9 Pro XL (móvil bloqueado):** activado el canal nativo de Home Assistant con prioridad alta + botón de prueba en *Ajustes*.
+- **📅 Agendar entregas en Google Calendar:** nuevo botón `📅` en chats y pedidos 3D para crear recordatorios de quedada/entrega directamente en tu Google Calendar.
+- **☁️ Estado de Google Drive Backup + ⚡ Energía del Estudio:** tarjeta compacta en el Dashboard con el estado de tus copias automáticas y consumo en vivo de los enchufes del estudio.
+
 ## 2.8.4
 - **💼 Fix visual en Panel Empresarial:** corregido el recorte/aplastamiento de la barra de pestañas (`📦 Ventas`, `📅 Cola`, `📊 Trimestres`, etc.) cuando el contenido hacía scroll vertical.
 - **📱 WhatsApp / teléfono en chats (`641112426`):** tanto el Auto-piloto IA como las respuestas sugeridas ahora pueden facilitar automáticamente tu número `641112426` cuando un comprador lo pide, y se añade el botón rápido **`📱 WhatsApp`** en el chat.

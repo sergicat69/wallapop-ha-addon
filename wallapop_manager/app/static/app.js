@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.8.4";
+const CLIENT_VERSION = "2.9.0";
 
 const state = {
   orders3d: [],
@@ -123,7 +123,7 @@ function fmtEur(v) {
 }
 
 // --- Modals & Android Back Navigation ---
-const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "changelog-modal"];
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "calendar-modal", "changelog-modal"];
 
 function openModal(id) {
   const el = $(`#${id}`);
@@ -164,7 +164,7 @@ function switchTab(name, fromPop = false) {
   if (!fromPop && name !== "dashboard" && prev === "dashboard") {
     try { history.pushState({ tab: name }, ""); } catch (_) {}
   }
-  if (name === "dashboard") { loadOrders3D(); loadUptime(); }
+  if (name === "dashboard") { loadOrders3D(); loadBambu(); loadUptime(); loadHaHealth(); }
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
   if (name === "publish" && state.loggedIn) {
@@ -414,6 +414,16 @@ async function loadSettings() {
       .join("");
   } else {
     logCard.classList.add("hidden");
+  }
+
+  const haNativeBox = $("#ha-native-push-box");
+  if (haNativeBox) {
+    if (data.notify_service) {
+      haNativeBox.classList.remove("hidden");
+      $("#ha-native-push-status").textContent = `✅ Respaldo nativo Home Assistant activo (${data.notify_service}) · despierta el móvil bloqueado.`;
+    } else {
+      haNativeBox.classList.add("hidden");
+    }
   }
 
   const alexaBox = $("#ha-alexa-box");
@@ -2025,7 +2035,7 @@ async function refreshAll(silent = false) {
   try {
     const ok = await loadStatus();
     const active = state.currentTab;
-    if (active === "dashboard") { await loadOrders3D(); loadUptime(); }
+    if (active === "dashboard") { await loadOrders3D(); loadBambu(); loadUptime(); loadHaHealth(); }
     if (ok) {
       if (active === "chats") await loadInbox();
       else loadInbox();
@@ -3385,6 +3395,189 @@ async function loadUptime() {
   } catch (_) {}
 }
 
+async function loadBambu(showCam = false) {
+  const card = $("#dash-bambu-card");
+  if (!card) return;
+  try {
+    const data = await api("bambu");
+    if (!data.ok || !data.available) {
+      card.classList.add("hidden");
+      return;
+    }
+    const isErr = Boolean(data.print_error || data.hms_error);
+    const isPrinting = ["printing", "running", "prepare"].includes(data.print_status) || data.state === "printing";
+    const statusLabel = isErr
+      ? "🚨 ERROR"
+      : isPrinting
+        ? `Imprimiendo ${data.progress}%`
+        : data.online
+          ? "En espera"
+          : "Desconectada";
+    const pillCls = isErr ? "down" : isPrinting ? "up" : "other";
+    card.classList.remove("hidden", "bambu-err");
+    if (isErr) card.classList.add("bambu-err");
+
+    const remTxt = data.remaining_h > 0 ? `⏱️ ${data.remaining_h}h rest.` : "";
+    const layerTxt = data.layer_total > 0 ? `Capas ${data.layer_current}/${data.layer_total}` : "";
+    const weightTxt = data.weight_g > 0 ? `🧵 ${Math.round(data.weight_g)}g` : "";
+    const tempTxt = data.nozzle_temp != null ? `🔥 ${Math.round(data.nozzle_temp)}° / ${Math.round(data.bed_temp || 0)}°` : "";
+
+    const amsHtml = (data.ams_trays || [])
+      .map((t) => `
+        <div class="ams-pill ${t.active ? "active" : ""}" title="Bandeja ${t.slot}: ${escapeHtml(t.name)} ${escapeHtml(t.color_name || "")}">
+          <span class="ams-dot" style="background:${escapeHtml(t.color || "#4b5563")}"></span>
+          <span class="ams-txt"><strong>#${t.slot}</strong> ${escapeHtml(t.color_name || t.name || "Vacía")}${t.active ? " ●" : ""}</span>
+        </div>`)
+      .join("");
+
+    const camTs = Date.now();
+    const camHtml = showCam
+      ? `<div class="bambu-cam-wrap"><img src="./api/bambu/image?kind=camera&t=${camTs}" alt="Cámara Bambulina" onerror="this.src='./api/bambu/image?kind=cover&t=${camTs}'" /></div>`
+      : "";
+
+    card.innerHTML = `
+      <div class="bambu-head">
+        <div class="bambu-title">🖨️ Bambulina A1 <span class="uptime-pill ${pillCls}">${escapeHtml(statusLabel)}</span></div>
+        <div class="bambu-actions">
+          ${data.camera_entity || data.cover_entity ? `<button type="button" id="btn-bambu-cam" class="btn btn-secondary">${showCam ? "Ocultar" : "📷 Cámara"}</button>` : ""}
+          ${data.task_name ? `<button type="button" id="btn-bambu-order" class="btn btn-primary">+ Pedido 3D</button>` : ""}
+        </div>
+      </div>
+      ${data.task_name ? `<div class="bambu-task">📦 ${escapeHtml(data.task_name)}</div>` : ""}
+      <div class="bambu-meta">
+        ${[layerTxt, remTxt, weightTxt, tempTxt].filter(Boolean).map((x) => `<span>${escapeHtml(x)}</span>`).join("")}
+      </div>
+      ${isPrinting ? `<div class="bambu-prog-wrap"><div class="bambu-prog-fill" style="width:${Math.min(100, Math.max(0, data.progress || 0))}%"></div></div>` : ""}
+      ${amsHtml ? `<div class="bambu-ams-grid">${amsHtml}</div>` : ""}
+      ${camHtml}
+    `;
+
+    $("#btn-bambu-cam")?.addEventListener("click", () => loadBambu(!showCam));
+    $("#btn-bambu-order")?.addEventListener("click", () => {
+      openOrderModal(null);
+      $("#ord-category").value = "3d";
+      $("#ord-title").value = data.task_name || "Impresión 3D";
+      $("#ord-grams").value = Math.round(data.weight_g || 0);
+      $("#ord-hours").value = Number((data.total_hours || data.elapsed_h || 0).toFixed(1));
+      const activeTray = (data.ams_trays || []).find((t) => t.active);
+      if (activeTray) {
+        $("#ord-notes").value = `Impreso en Bambulina A1 · ${activeTray.name}${activeTray.color_name ? ` (${activeTray.color_name})` : ""}`;
+      }
+      syncOrderCategoryFields();
+      showToast("Datos de Bambulina rellenados ✨");
+    });
+  } catch (_) {}
+}
+
+async function loadHaHealth() {
+  const card = $("#dash-ha-health-card");
+  if (!card) return;
+  try {
+    const data = await api("ha/system-health");
+    if (!data.ok || !data.available) {
+      card.classList.add("hidden");
+      return;
+    }
+    const rows = [];
+    if (data.backup) {
+      const b = data.backup;
+      const ok = !b.stale && b.state === "backed_up";
+      const lastStr = b.last_backup
+        ? new Date(b.last_backup).toLocaleString("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
+        : "";
+      rows.push(`
+        <div class="ha-health-row">
+          <span>☁️ Google Drive Backup</span>
+          <span class="${ok ? "ha-health-ok" : "ha-health-warn"}">${ok ? "OK" : "⚠️ Revisar"}${b.backups_drive ? ` · ${b.backups_drive} copias` : ""}${lastStr ? ` (${escapeHtml(lastStr)})` : ""}</span>
+        </div>`);
+    }
+    (data.plugs || []).forEach((p) => {
+      rows.push(`
+        <div class="ha-health-row">
+          <span>⚡ ${escapeHtml(p.name)}</span>
+          <span><strong>${p.watts} W</strong> · ${p.kwh} kWh</span>
+        </div>`);
+    });
+    if (!rows.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.innerHTML = rows.join("");
+    card.classList.remove("hidden");
+  } catch (_) {}
+}
+
+function openCalendarModal({ summary = "", desc = "", location = "Santa Perpètua de Mogoda" } = {}) {
+  $("#cal-summary").value = summary;
+  $("#cal-desc").value = desc;
+  $("#cal-location").value = location;
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(18, 0, 0, 0);
+  const pad = (n) => String(n).padStart(2, "0");
+  $("#cal-start").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+  openModal("calendar-modal");
+}
+
+$("#calendar-back")?.addEventListener("click", () => closeModal("calendar-modal"));
+
+$("#btn-chat-calendar")?.addEventListener("click", () => {
+  const conv = state.activeConv;
+  if (!conv) return;
+  const item = conv.item?.title || "Artículo Wallapop";
+  const buyer = conv.with_user?.name || "Comprador";
+  const price = conv.item?.price != null ? `${conv.item.price} €` : "";
+  openCalendarModal({
+    summary: `Entrega Wallapop: ${item} (${buyer})`,
+    desc: `Cliente: ${buyer}\nArtículo: ${item}${price ? `\nPrecio: ${price}` : ""}`,
+  });
+});
+
+$("#btn-ord-calendar")?.addEventListener("click", () => {
+  const title = $("#ord-title").value.trim() || "Pedido 3D";
+  const client = $("#ord-client").value.trim();
+  const price = $("#ord-price").value.trim();
+  const notes = $("#ord-notes").value.trim();
+  openCalendarModal({
+    summary: `Entrega 3D: ${title}${client ? ` (${client})` : ""}`,
+    desc: [client ? `Cliente: ${client}` : "", price ? `Precio: ${price} €` : "", notes].filter(Boolean).join("\n"),
+  });
+});
+
+$("#cal-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("#btn-cal-save");
+  btn.disabled = true;
+  btn.textContent = "Guardando...";
+  try {
+    const res = await api("ha/calendar/event", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        summary: $("#cal-summary").value.trim(),
+        start_at: $("#cal-start").value,
+        duration_min: Number($("#cal-duration").value || 30),
+        location: $("#cal-location").value.trim(),
+        description: $("#cal-desc").value.trim(),
+      }),
+    });
+    if (res.ok) {
+      closeModal("calendar-modal");
+      showToast("📅 Entrega guardada en tu Google Calendar ✓", 3500);
+    } else {
+      showToast(res.error || res.message || "Error creando evento", 4000);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📅 Guardar en Google Calendar";
+  }
+});
+
+$("#btn-test-ha-notify")?.addEventListener("click", async () => {
+  const res = await api("notify/test", { method: "POST" });
+  showToast(res.ok ? "📲 Aviso enviado a tu App de Home Assistant ✓" : (res.message || "Error enviando aviso HA"), 3500);
+});
+
 // --- Boot ---
 async function bootApp() {
   try { history.replaceState({ base: true }, ""); } catch (_) {}
@@ -3397,7 +3590,9 @@ async function bootApp() {
   $("#chat-search").value = "";
   $("#item-search").value = "";
   loadOrders3D();
+  loadBambu();
   loadUptime();
+  loadHaHealth();
   const ok = await loadStatus();
   if (ok) {
     await loadInbox();
