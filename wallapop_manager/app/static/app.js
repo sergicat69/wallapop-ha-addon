@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.10.1";
+const CLIENT_VERSION = "2.10.2";
 
 const state = {
   orders3d: [],

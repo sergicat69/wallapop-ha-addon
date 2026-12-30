@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.10.2
+- **🎨 Fix visual botones superiores en móvil:** los botones `📦 .3mf / MW`, `🧮 Presupuesto` y `Tarifas` en la cabecera del Dashboard ahora van en una fila limpia y equilibrada sin aplastarse ni partir el texto en vertical.
+
 ## 2.10.1
 - **⚡ Contador de consumo real de Enchufe Bambulina (Día / Semana / Mes + coste a 0,12 €/kWh):** conectado directamente al enchufe de tu Bambulina A1 y sus contadores de Home Assistant; alterna entre **Día**, **Semana** y **Mes** para ver los **kWh** consumidos, la potencia en vivo (**W**) y el gasto exacto en euros a **0,12 €/kWh**.
 
