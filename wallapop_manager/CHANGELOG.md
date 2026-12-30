@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.10.1
+- **⚡ Contador de consumo real de Enchufe Bambulina (Día / Semana / Mes + coste a 0,12 €/kWh):** conectado directamente al enchufe de tu Bambulina A1 y sus contadores de Home Assistant; alterna entre **Día**, **Semana** y **Mes** para ver los **kWh** consumidos, la potencia en vivo (**W**) y el gasto exacto en euros a **0,12 €/kWh**.
+
 ## 2.10.0
 - **📦 Nuevo módulo MakerWorld / Bambu Lab (`📦 .3mf / MW` en Dashboard y en Publicar):**
   - **📂 Lector de archivos `.3mf`:** sube un `.3mf` de Bambu Studio / MakerWorld y extrae automáticamente cada plato, gramos exactos por color, horas de impresión y su foto de portada.

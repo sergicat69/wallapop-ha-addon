@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.10.0";
+const CLIENT_VERSION = "2.10.1";
 
 const state = {
   orders3d: [],
@@ -3469,41 +3469,74 @@ async function loadBambu(showCam = false) {
   } catch (_) {}
 }
 
-async function loadHaHealth() {
+let haPowerPeriod = "day";
+let haHealthCache = null;
+
+function renderHaHealth() {
   const card = $("#dash-ha-health-card");
-  if (!card) return;
-  try {
-    const data = await api("ha/system-health");
-    if (!data.ok || !data.available) {
-      card.classList.add("hidden");
-      return;
-    }
-    const rows = [];
-    if (data.backup) {
-      const b = data.backup;
-      const ok = !b.stale && b.state === "backed_up";
-      const lastStr = b.last_backup
-        ? new Date(b.last_backup).toLocaleString("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
-        : "";
-      rows.push(`
+  const data = haHealthCache;
+  if (!card || !data || !data.ok || !data.available) {
+    if (card) card.classList.add("hidden");
+    return;
+  }
+  const parts = [];
+  if (data.bambu_power) {
+    const p = data.bambu_power;
+    const cur = p[haPowerPeriod] || p.day || { kwh: 0, eur: 0 };
+    const periodLabel = haPowerPeriod === "day" ? "Hoy" : haPowerPeriod === "week" ? "Esta semana" : "Este mes";
+    parts.push(`
+      <div class="bambu-power-box">
         <div class="ha-health-row">
-          <span>☁️ Google Drive Backup</span>
-          <span class="${ok ? "ha-health-ok" : "ha-health-warn"}">${ok ? "OK" : "⚠️ Revisar"}${b.backups_drive ? ` · ${b.backups_drive} copias` : ""}${lastStr ? ` (${escapeHtml(lastStr)})` : ""}</span>
-        </div>`);
-    }
-    (data.plugs || []).forEach((p) => {
-      rows.push(`
-        <div class="ha-health-row">
-          <span>⚡ ${escapeHtml(p.name)}</span>
-          <span><strong>${p.watts} W</strong> · ${p.kwh} kWh</span>
-        </div>`);
+          <span>⚡ <strong>${escapeHtml(p.name || "Enchufe Bambulina")}</strong></span>
+          <span class="uptime-pill up">${p.watts} W ahora</span>
+        </div>
+        <div class="power-tabs">
+          <button type="button" class="power-tab ${haPowerPeriod === "day" ? "active" : ""}" data-pwr-p="day">Día</button>
+          <button type="button" class="power-tab ${haPowerPeriod === "week" ? "active" : ""}" data-pwr-p="week">Semana</button>
+          <button type="button" class="power-tab ${haPowerPeriod === "month" ? "active" : ""}" data-pwr-p="month">Mes</button>
+        </div>
+        <div class="power-summary">
+          <div>
+            <span class="muted small">${periodLabel}</span>
+            <strong>${Number(cur.kwh || 0).toFixed(3).replace(".", ",")} kWh</strong>
+          </div>
+          <div style="text-align:right;">
+            <span class="muted small">Coste (${String(p.kwh_price || 0.12).replace(".", ",")} €/kWh)</span>
+            <strong class="accent-txt">${fmtEur(cur.eur || 0)}</strong>
+          </div>
+        </div>
+      </div>`);
+  }
+  if (data.backup) {
+    const b = data.backup;
+    const ok = !b.stale && b.state === "backed_up";
+    const lastStr = b.last_backup
+      ? new Date(b.last_backup).toLocaleString("es-ES", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
+      : "";
+    parts.push(`
+      <div class="ha-health-row" style="${data.bambu_power ? "padding-top:6px;border-top:1px solid var(--border);" : ""}">
+        <span>☁️ Google Drive Backup</span>
+        <span class="${ok ? "ha-health-ok" : "ha-health-warn"}">${ok ? "OK" : "⚠️ Revisar"}${b.backups_drive ? ` · ${b.backups_drive} copias` : ""}${lastStr ? ` (${escapeHtml(lastStr)})` : ""}</span>
+      </div>`);
+  }
+  if (!parts.length) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.innerHTML = parts.join("");
+  card.classList.remove("hidden");
+  card.querySelectorAll("[data-pwr-p]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      haPowerPeriod = btn.dataset.pwrP;
+      renderHaHealth();
     });
-    if (!rows.length) {
-      card.classList.add("hidden");
-      return;
-    }
-    card.innerHTML = rows.join("");
-    card.classList.remove("hidden");
+  });
+}
+
+async function loadHaHealth() {
+  try {
+    haHealthCache = await api("ha/system-health");
+    renderHaHealth();
   } catch (_) {}
 }
 

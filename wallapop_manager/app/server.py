@@ -2120,32 +2120,39 @@ def _fetch_ha_system_health_sync() -> dict[str, Any]:
             "free_drive": str(attrs.get("free_space_in_google_drive") or ""),
         }
 
-    # 2) Studio / printer smart plugs energy (mss315 etc.)
-    plugs: list[dict[str, Any]] = []
-    for eid, st in by_id.items():
-        if not eid.startswith("sensor.") or "_power_w_" not in eid:
-            continue
-        fname = str((st.get("attributes") or {}).get("friendly_name") or eid)
-        low = (eid + " " + fname).lower()
-        if not any(k in low for k in ("estudio", "bambu", "impresora", "3d")):
-            continue
+    # 2) Enchufe Bambulina (live W + daily/weekly/monthly kWh & cost at 0.12 €/kWh)
+    def _fval(eid: str) -> float:
+        st = by_id.get(eid)
+        if not st:
+            return 0.0
         try:
-            watts = round(float(st.get("state") or 0), 1)
+            v = str(st.get("state") or "").strip()
+            return 0.0 if v in ("unknown", "unavailable", "None", "") else round(float(v), 4)
         except Exception:
-            watts = 0.0
-        kwh_eid = eid.replace("_power_w_", "_energy_kwh_")
-        kwh_st = by_id.get(kwh_eid)
-        try:
-            kwh = round(float(kwh_st.get("state") or 0), 3) if kwh_st else 0.0
-        except Exception:
-            kwh = 0.0
-        clean_name = re.sub(r"\s*\(mss315\).*$", "", fname, flags=re.I).strip() or fname
-        plugs.append({"name": clean_name, "watts": watts, "kwh": kwh})
+            return 0.0
+
+    kwh_price = 0.12
+    bambu_power: dict[str, Any] | None = None
+    if "sensor.cocina_fuente_potencia" in by_id or "sensor.cocina_fuente_energia" in by_id:
+        day_kwh = _fval("sensor.cocina_enchufe_bambulina_consumo_bambulina_dia")
+        week_kwh = _fval("sensor.cocina_enchufe_bambulina_consumo_bambulina_semana")
+        month_kwh = _fval("sensor.cocina_enchufe_bambulina_consumo_bambulina_mes")
+        total_kwh = _fval("sensor.cocina_fuente_energia")
+        watts = round(_fval("sensor.cocina_fuente_potencia"), 1)
+        bambu_power = {
+            "name": "Enchufe Bambulina",
+            "watts": watts,
+            "kwh_price": kwh_price,
+            "total_kwh": round(total_kwh, 3),
+            "day": {"kwh": round(day_kwh, 3), "eur": round(day_kwh * kwh_price, 2)},
+            "week": {"kwh": round(week_kwh, 3), "eur": round(week_kwh * kwh_price, 2)},
+            "month": {"kwh": round(month_kwh, 3), "eur": round(month_kwh * kwh_price, 2)},
+        }
 
     return {
-        "available": bool(backup_info or plugs),
+        "available": bool(backup_info or bambu_power),
         "backup": backup_info,
-        "plugs": plugs,
+        "bambu_power": bambu_power,
     }
 
 
@@ -2338,7 +2345,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.10.0",
+            "version": "2.10.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),

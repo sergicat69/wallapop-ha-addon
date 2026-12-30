@@ -942,3 +942,32 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .mw-color-row { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
 .mw-color-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; }
 .mw-color-chip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+.bambu-power-box { display: flex; flex-direction: column; gap: 7px; }
+.power-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.power-tab {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.power-tab.active {
+  background: rgba(19, 193, 172, 0.16);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.power-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 11px;
+}
+.power-summary > div { display: flex; flex-direction: column; gap: 2px; }
+.power-summary strong { font-size: 15px; }
