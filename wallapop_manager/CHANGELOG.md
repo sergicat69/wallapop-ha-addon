@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.10.3
+- **🎨 Nuevo logo de FabricadoEn3D:** actualizado y centrado matemáticamente (con margen de seguridad para icono circular en Android/iOS) en la cabecera, pantalla de bloqueo, icono de la app móvil (PWA), notificaciones push, sello de fotos Nano Banana y complemento de Home Assistant.
+
 ## 2.10.2
 - **🎨 Fix visual botones superiores en móvil:** los botones `📦 .3mf / MW`, `🧮 Presupuesto` y `Tarifas` en la cabecera del Dashboard ahora van en una fila limpia y equilibrada sin aplastarse ni partir el texto en vertical.
 
