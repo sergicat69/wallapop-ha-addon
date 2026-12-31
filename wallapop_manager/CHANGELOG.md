@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.10.4
+- **🎨 Nuevo logo SB:** actualizado y centrado en todos los iconos de la web, PWA móvil, notificaciones push, sello de fotos Nano Banana, tarjeta QR y complemento de Home Assistant.
+
 ## 2.10.3
 - **🎨 Nuevo logo de FabricadoEn3D:** actualizado y centrado matemáticamente (con margen de seguridad para icono circular en Android/iOS) en la cabecera, pantalla de bloqueo, icono de la app móvil (PWA), notificaciones push, sello de fotos Nano Banana y complemento de Home Assistant.
 
