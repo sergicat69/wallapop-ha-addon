@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.17.4
+- **🖨️ Asignar impresión directamente a ventas en curso de Wallapop:** el desplegable de *¿De quién es esta impresión?* ahora muestra también tus ventas en curso de Wallapop para ligarlas con 1 toque (creando el Pedido 3D automáticamente).
+
 ## 2.17.3
 - **📊 Ventas en curso en el Resumen semanal:** el resumen semanal ahora incluye también las ventas en curso de Wallapop (cantidad e importe pendiente) además de los pedidos 3D.
 

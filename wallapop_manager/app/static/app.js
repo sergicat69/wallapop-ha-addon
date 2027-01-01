@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.17.3";
+const CLIENT_VERSION = "2.17.4";
 
 const state = {
   profiles: [],
@@ -4412,13 +4412,28 @@ function openBambuLinkModal(data) {
   // Populate existing in-progress orders
   const sel = $("#blink-existing-order");
   const activeOrders = (state.orders3d || []).filter((o) => (o.category || "3d") === "3d" && o.status !== "cancelled");
+  const salesList = state.salesOngoing || [];
+  const salesOpts = salesList
+    .map((s, idx) => {
+      const buyer = s.buyer || "Comprador Wallapop";
+      const priceTxt = s.price ? ` (${s.price})` : "";
+      return `<option value="sale:${idx}">🛒 ${escapeHtml(buyer)} · ${escapeHtml(s.title || "Venta")}${escapeHtml(priceTxt)}</option>`;
+    })
+    .join("");
+
   sel.innerHTML =
     `<option value="">+ Crear pedido nuevo para esta impresión</option>` +
-    activeOrders.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.client || "Sin cliente")} · ${escapeHtml(o.title)} (${fmtEur(o.price)})</option>`).join("");
+    (activeOrders.length
+      ? `<optgroup label="📦 Pedidos 3D en curso">` +
+        activeOrders.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.client || "Sin cliente")} · ${escapeHtml(o.title)} (${fmtEur(o.price)})</option>`).join("") +
+        `</optgroup>`
+      : "") +
+    (salesOpts ? `<optgroup label="🛒 Ventas en curso de Wallapop">${salesOpts}</optgroup>` : "");
 
-  // Autocomplete client names from Wallapop chats + previous orders
+  // Autocomplete client names from Wallapop chats + sales + previous orders
   const names = new Set();
   (state.conversations || []).forEach((c) => { if (c.with_user?.name) names.add(c.with_user.name); });
+  salesList.forEach((s) => { if (s.buyer) names.add(s.buyer); });
   (state.orders3d || []).forEach((o) => { if (o.client) names.add(o.client); });
   $("#blink-clients-datalist").innerHTML = Array.from(names).map((n) => `<option value="${escapeHtml(n)}"></option>`).join("");
 
@@ -4443,18 +4458,32 @@ function openBambuLinkModal(data) {
 
 $("#bambu-link-back")?.addEventListener("click", () => closeModal("bambu-link-modal"));
 $("#blink-existing-order")?.addEventListener("change", () => {
-  $("#blink-new-fields").classList.toggle("hidden", Boolean($("#blink-existing-order").value));
+  const val = $("#blink-existing-order").value || "";
+  if (val.startsWith("sale:")) {
+    const idx = Number(val.slice(5));
+    const s = (state.salesOngoing || [])[idx];
+    if (s) {
+      $("#blink-client").value = s.buyer || "";
+      $("#blink-title").value = s.title || "";
+      const pNum = parseFloat(String(s.price || "0").replace(",", ".").replace(/[^0-9.]/g, "")) || 0;
+      $("#blink-price").value = pNum ? String(pNum) : "";
+    }
+    $("#blink-new-fields").classList.remove("hidden");
+  } else {
+    $("#blink-new-fields").classList.toggle("hidden", Boolean(val));
+  }
   updateBambuLinkCalc();
 });
 $("#blink-price")?.addEventListener("input", updateBambuLinkCalc);
 
 $("#bambu-link-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const rawOrderVal = $("#blink-existing-order").value || "";
   const payload = {
     task_name: $("#blink-task").value,
     grams: Number($("#blink-grams").value || 0),
     print_hours: Number($("#blink-hours").value || 0),
-    order_id: $("#blink-existing-order").value || "",
+    order_id: rawOrderVal.startsWith("sale:") ? "" : rawOrderVal,
     client: $("#blink-client").value.trim(),
     title: $("#blink-title").value.trim(),
     price: Number($("#blink-price").value || 0),

@@ -2875,7 +2875,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.17.3",
+            "version": "2.17.4",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
