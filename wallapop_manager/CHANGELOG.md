@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.18.1
+- **⏳ Auto-crear Pedidos 3D para todas las ventas pendientes de entrega:** las ventas en curso que ya existían en Wallapop antes de la actualización también se añaden automáticamente en `⏳ En cola` al abrir o refrescar la app (sin duplicar ni re-crear si los borras).
+
 ## 2.18.0
 - **🤖 Estados automáticos de Pedidos 3D:** nuevos estados (`⏳ En cola`, `🖨️ Imprimiendo`, `📦 Pdte. entrega / envío`, `🚚 Entregado para enviar`, `✅ Entregado`, `❌ Cancelado`) que cambian solos automáticamente cuando entra una venta en Wallapop, cuando ligas/terminas una impresión en Bambulina A1, cuando depositas el paquete en InPost/Correos y cuando Wallapop confirma la entrega (marcando también `Cobrado`).
 

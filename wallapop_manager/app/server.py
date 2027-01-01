@@ -2886,7 +2886,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.18.0",
+            "version": "2.18.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -5202,19 +5202,27 @@ def _auto_create_order_for_sale_sync(sale: dict[str, Any]) -> bool:
     m_price = re.search(r"[\d.]+", str(sale.get("price") or "").replace(",", "."))
     price_val = round(float(m_price.group(0)), 2) if m_price else 0.0
     data = _load_orders_3d()
+    auto_seen = set(data.get("auto_created_sales") or [])
+    if sid in auto_seen:
+        return False
     norm_t = re.sub(r"\s+", " ", title.lower())
     norm_b = re.sub(r"\s+", " ", buyer.lower())
     for o in data.get("orders") or []:
         if o.get("sale_id") == sid:
+            data.setdefault("auto_created_sales", []).append(sid)
+            _save_orders_3d(data)
             return False
         if o.get("status") != "cancelled":
             ot = re.sub(r"\s+", " ", str(o.get("title") or "").strip().lower())
             oc = re.sub(r"\s+", " ", str(o.get("client") or "").strip().lower())
             if ot == norm_t and (not norm_b or not oc or oc == norm_b):
                 o["sale_id"] = sid
+                data.setdefault("auto_created_sales", []).append(sid)
                 _save_orders_3d(data)
                 return False
     now_ms = int(time.time() * 1000)
+    data.setdefault("auto_created_sales", []).append(sid)
+    data["auto_created_sales"] = list(dict.fromkeys(data["auto_created_sales"]))[-200:]
     data.setdefault("orders", []).append(
         {
             "id": secrets.token_hex(6),
@@ -5320,6 +5328,10 @@ async def api_sales(request: Request) -> JSONResponse:
                             rid = str(s.get("request_id") or s.get("id") or "")
                             if rid and labels.get(rid):
                                 s["label_url"] = labels[rid]
+                            try:
+                                _auto_create_order_for_sale_sync(s)
+                            except Exception:
+                                pass
                             ongoing_all.append(s)
                     if r_co.ok:
                         completed_all.extend(_parse_rich_sdui_sales(r_co.data, pid, pname))
