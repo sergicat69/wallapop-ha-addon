@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.17.0";
+const CLIENT_VERSION = "2.17.1";
 
 const state = {
   profiles: [],
@@ -4703,5 +4703,21 @@ function appendPackDiscountText(el) {
 
 $("#btn-pub-pack-text")?.addEventListener("click", () => appendPackDiscountText($("#pub-description")));
 $("#btn-edit-pack-text")?.addEventListener("click", () => appendPackDiscountText($("#edit-description")));
+$("#btn-apply-pack-all")?.addEventListener("click", async () => {
+  const p2 = Number($("#set-pack-2-pct")?.value ?? 10);
+  const p3 = Number($("#set-pack-3-pct")?.value ?? 15);
+  if (!confirm(`¿Añadir el texto de descuento por cantidad (2 uds -${p2}% / 3+ uds -${p3}%) a TODOS tus anuncios activos que aún no lo tengan?`)) return;
+  const btn = $("#btn-apply-pack-all");
+  btn.disabled = true;
+  btn.textContent = "Aplicando a todos los anuncios...";
+  try {
+    const data = await api("items/apply-pack-discount", { method: "POST" });
+    showToast(data.message || data.error || "Completado", 5000);
+    if (data.ok) loadItems();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "📦 Poner este descuento en TODOS mis anuncios";
+  }
+});
 
 bootApp();

@@ -2852,7 +2852,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.17.0",
+            "version": "2.17.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4557,6 +4557,64 @@ async def api_items(request: Request) -> JSONResponse:
             return {"ok": False, "error": str(exc)}, 401
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_items_apply_pack_discount(request: Request) -> JSONResponse:
+    def _run():
+        st_cfg = _load_settings()
+        p2 = int(st_cfg.get("pack_2_pct") if st_cfg.get("pack_2_pct") is not None else 10)
+        p3 = int(st_cfg.get("pack_3_pct") if st_cfg.get("pack_3_pct") is not None else 15)
+        snippet = f"📦 Descuento por cantidad: 2 uds (-{p2}%) · 3 o más uds (-{p3}%). ¡Escríbeme y te preparo el pack!"
+        updated = 0
+        skipped = 0
+        failed = 0
+        for prof in _active_profiles():
+            pid = prof.get("id", "primary")
+            try:
+                client = _get_client(pid)
+                items = client.my_items()
+                for it in items:
+                    st = str(getattr(it, "status", "") or "").lower()
+                    if getattr(it, "sold", False) or st in ("sold", "inactive", "paused"):
+                        continue
+                    iid = str(getattr(it, "hash", "") or getattr(it, "id", "") or "")
+                    if not iid:
+                        continue
+                    desc = str(getattr(it, "description", "") or "").strip()
+                    if not desc:
+                        try:
+                            full_it = client.item(iid, authed=False)
+                            desc = str(getattr(full_it, "description", "") or "").strip()
+                        except Exception:
+                            pass
+                    if "descuento por cantidad" in desc.lower():
+                        skipped += 1
+                        continue
+                    sep = "\n\n" if desc else ""
+                    max_base = 640 - len(sep) - len(snippet)
+                    if max_base < 0:
+                        continue
+                    base_desc = desc[:max_base].rstrip()
+                    new_desc = f"{base_desc}{sep}{snippet}" if base_desc else snippet
+                    resp = _edit_item_safe_sync(client, iid, description=new_desc)
+                    if resp.ok:
+                        updated += 1
+                    else:
+                        failed += 1
+                    time.sleep(0.5)
+            except Exception:
+                failed += 1
+        _invalidate_items_cache()
+        return {
+            "ok": True,
+            "updated": updated,
+            "skipped": skipped,
+            "failed": failed,
+            "message": f"📦 Añadido a {updated} anuncio(s)" + (f" · {skipped} ya lo tenían" if skipped else "") + (f" · {failed} error(es)" if failed else ""),
+        }, 200
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
@@ -6431,6 +6489,7 @@ routes = [
     Route("/api/scheduled/{job_id}", api_scheduled_delete, methods=["DELETE"]),
     Route("/api/scheduled/{job_id}/run", api_scheduled_run_now, methods=["POST"]),
     Route("/api/items", api_items),
+    Route("/api/items/apply-pack-discount", api_items_apply_pack_discount, methods=["POST"]),
     Route("/api/items/publish", api_publish_item, methods=["POST"]),
     Route("/api/items/{item_id}", api_edit_item, methods=["PUT"]),
     Route("/api/items/{item_id}/photos", api_item_photos),

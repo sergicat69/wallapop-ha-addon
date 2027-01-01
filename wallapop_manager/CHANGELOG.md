@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.17.1
+- **📦 Aplicar descuento por pack a TODOS los anuncios de golpe:** nuevo botón en Ajustes (`📦 Poner este descuento en TODOS mis anuncios`) para añadir automáticamente el texto de descuento por cantidad (`2 uds -10% / 3+ uds -15%`) a todos tus anuncios activos que aún no lo tengan.
+
 ## 2.17.0
 - **🗣️ Varios altavoces Alexa a la vez:** en Ajustes puedes marcar con casillas exactamente en qué altavoces Echo de tu casa quieres que suenen los avisos.
 - **✨ Borrador IA en chats escalados:** cuando la IA escala un mensaje para que respondas tú, prepara igualmente un borrador sugerido dentro del chat listo para usar o enviar en 1 toque.
