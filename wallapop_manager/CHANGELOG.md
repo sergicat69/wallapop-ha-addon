@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.16.2
+- **🤖 Detección automática del QR de etiqueta (Correos / InPost):** la app consulta ahora directamente la página de etiqueta de Wallapop (`es.wallapop.com/.../shipping-label`) usando la sesión de tu perfil para extraer automáticamente la imagen `.png` de `wallapop-delivery-labels.wallapop.com` sin tener que copiar ni subir nada.
+
 ## 2.16.1
 - **📸 Subir captura / imagen del QR en Etiqueta:** añadido botón `📸 Subir captura / imagen del QR` dentro del modal de Etiqueta para guardar cualquier captura o foto del código QR en la app, más validación para avisar si se pega una URL web (`/shipping-label`) en vez de la imagen `.png`.
 

@@ -2680,7 +2680,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.16.1",
+            "version": "2.16.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4617,15 +4617,111 @@ def _save_sale_label(req_id: str, label_url: str) -> None:
     SALE_LABELS_PATH.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _profile_cookies_and_token(profile_id: str, client: Any = None) -> tuple[dict[str, str], str]:
+    pid = str(profile_id or "primary").strip() or "primary"
+    cookies: dict[str, str] = {}
+    if pid == "primary":
+        sess_path = Path.home() / ".config" / "wallapop-mcp" / "session.json"
+        try:
+            if sess_path.exists():
+                raw = json.loads(sess_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if k and v is not None and str(v) != "":
+                            cookies[str(k)] = str(v)
+        except Exception:
+            pass
+    else:
+        prof = next((p for p in _get_profiles() if p.get("id") == pid), None)
+        if prof and isinstance(prof.get("cookies"), dict):
+            for k, v in prof["cookies"].items():
+                if k and v is not None and str(v) != "":
+                    cookies[str(k)] = str(v)
+    token = cookies.get("accessToken", "") or cookies.get("access_token", "")
+    if not token and client is not None:
+        for attr in ("_access_token", "access_token", "_token", "token"):
+            val = getattr(client, attr, None)
+            if isinstance(val, str) and val.strip():
+                token = val.strip()
+                break
+    if token and "accessToken" not in cookies:
+        cookies["accessToken"] = token
+    return cookies, token
+
+
 def _discover_wallapop_label_url_sync(profile_id: str, request_id: str) -> str:
     saved = _load_sale_labels().get(request_id, "")
-    if saved:
+    if saved and saved.startswith("https://wallapop-delivery-labels.wallapop.com/"):
         return saved
     if not request_id:
         return ""
+
+    label_re = re.compile(
+        r"https://wallapop-delivery-labels\.wallapop\.com/[A-Za-z0-9_.-]+\.(?:png|jpg|jpeg|webp|pdf)"
+    )
+
+    def _extract_label(text: str) -> str:
+        if not text:
+            return ""
+        clean = (
+            text.replace("\\/", "/")
+            .replace("\\u002F", "/")
+            .replace("\\u002f", "/")
+        )
+        m = label_re.search(clean)
+        return m.group(0) if m else ""
+
     try:
         client = _get_client(profile_id)
+        cookies, token = _profile_cookies_and_token(profile_id, client)
+        cookie_hdr = "; ".join(f"{k}={v}" for k, v in cookies.items() if k and v)
+
+        # 1) Intentar primero las páginas web SSR/Next.js de Wallapop (Correos, InPost, Seur...)
+        for web_url in (
+            f"https://es.wallapop.com/app/delivery/tracking/{request_id}/shipping-label",
+            f"https://es.wallapop.com/app/delivery/tracking/{request_id}",
+        ):
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "es-ES,es;q=0.9",
+                "Referer": f"https://es.wallapop.com/app/delivery/tracking/{request_id}",
+            }
+            if cookie_hdr:
+                headers["Cookie"] = cookie_hdr
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            req = urllib.request.Request(web_url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    final_url = resp.geturl() or ""
+                    if label_re.match(final_url):
+                        _save_sale_label(request_id, final_url)
+                        return final_url
+                    body = resp.read().decode("utf-8", errors="ignore")
+                    found = _extract_label(body)
+                    if found:
+                        _save_sale_label(request_id, found)
+                        return found
+            except urllib.error.HTTPError as exc:
+                loc = exc.headers.get("Location", "") if exc.headers else ""
+                found = _extract_label(loc)
+                if not found:
+                    try:
+                        found = _extract_label(exc.read().decode("utf-8", errors="ignore"))
+                    except Exception:
+                        found = ""
+                if found:
+                    _save_sale_label(request_id, found)
+                    return found
+            except Exception:
+                continue
+
+        # 2) Respaldo: endpoints de api.wallapop.com
         for path in (
+            f"/delivery/requests/{request_id}",
+            f"/delivery/requests/{request_id}/label",
+            f"/delivery/requests/{request_id}/shipping-label",
             f"/delivery/tracking/{request_id}",
             f"/sdui/delivery/tracking/{request_id}",
             f"/transactions/{request_id}",
@@ -4633,12 +4729,10 @@ def _discover_wallapop_label_url_sync(profile_id: str, request_id: str) -> str:
             try:
                 r = client._authed("GET", path)
                 if r.ok and r.data:
-                    txt = json.dumps(r.data)
-                    m = re.search(r"https://wallapop-delivery-labels\.wallapop\.com/[A-Za-z0-9_.-]+\.(?:png|pdf|jpg)", txt)
-                    if m:
-                        url = m.group(0)
-                        _save_sale_label(request_id, url)
-                        return url
+                    found = _extract_label(json.dumps(r.data))
+                    if found:
+                        _save_sale_label(request_id, found)
+                        return found
             except Exception:
                 continue
     except Exception:
