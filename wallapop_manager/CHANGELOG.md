@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.17.3
+- **📊 Ventas en curso en el Resumen semanal:** el resumen semanal ahora incluye también las ventas en curso de Wallapop (cantidad e importe pendiente) además de los pedidos 3D.
+
 ## 2.17.2
 - **🔧 Fix al aplicar descuento por pack a todos los anuncios:** corregido el listado de anuncios del perfil usando `client.seller_items(user_hash, ...)` para que añada el descuento a todos los anuncios activos sin errores.
 

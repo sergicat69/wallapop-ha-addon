@@ -1538,12 +1538,35 @@ def _build_weekly_summary_sync() -> tuple[str, str]:
     ar_logs = _load_autoreply_state().get("logs") or []
     ai_week = sum(1 for l in ar_logs if int(l.get("ts") or 0) >= week_ago_ms and l.get("reply_sent"))
 
+    wp_ongoing_count = 0
+    wp_ongoing_eur = 0.0
+    for prof in _active_profiles():
+        try:
+            client = _get_client(prof["id"])
+            r_on = client.selling("ongoing")
+            if r_on.ok:
+                ongoing = _parse_rich_sdui_sales(r_on.data, prof["id"], prof.get("name") or prof["id"])
+                wp_ongoing_count += len(ongoing)
+                for s in ongoing:
+                    try:
+                        p_str = str(s.get("price") or "0").replace("€", "").replace(",", ".").strip()
+                        wp_ongoing_eur += float(re.sub(r"[^0-9.]", "", p_str) or 0)
+                    except Exception:
+                        pass
+        except Exception:
+            continue
+
     title = "📊 Resumen semanal · SBFORMA"
-    body = (
-        f"Entregados: {len(deliv_week)} (+{profit_week:.2f} € beneficio) · "
-        f"En curso: {in_prog} · Sin cobrar: {unpaid_total:.2f} € · "
-        f"Chats IA: {ai_week}"
-    )
+    parts = [
+        f"Entregados: {len(deliv_week)} (+{profit_week:.2f} € beneficio)",
+        f"Ventas en curso: {wp_ongoing_count} ({wp_ongoing_eur:.2f} €)" if wp_ongoing_count else f"En curso: {in_prog}",
+    ]
+    if wp_ongoing_count and in_prog:
+        parts.append(f"Pedidos 3D en curso: {in_prog}")
+    if unpaid_total > 0:
+        parts.append(f"Sin cobrar: {unpaid_total:.2f} €")
+    parts.append(f"Chats IA: {ai_week}")
+    body = " · ".join(parts)
     return title, body
 
 
@@ -2852,7 +2875,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.17.2",
+            "version": "2.17.3",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
