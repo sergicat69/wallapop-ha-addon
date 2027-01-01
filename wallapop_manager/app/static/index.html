@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SBFORMA" />
-  <link rel="manifest" href="./manifest.json?v=2.16.2" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.16.2" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.16.2" />
+  <link rel="manifest" href="./manifest.json?v=2.17.0" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.17.0" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.17.0" />
   <title>SBFORMA · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.16.2" />
+  <link rel="stylesheet" href="./static/style.css?v=2.17.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="SBFORMA" class="brand-icon" />
         <div>
-          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.16.2</button></div>
+          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.17.0</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -247,6 +247,7 @@
           <label class="field">
             <span>Descripción</span>
             <textarea id="pub-description" rows="7" maxlength="640" placeholder="Describe el estado, medidas, accesorios incluidos..."></textarea>
+            <button id="btn-pub-pack-text" type="button" class="chip chip-ai" style="align-self:flex-start;margin-top:4px;">📦 + Descuento por pack (10% / 15%)</button>
           </label>
 
           <div class="row-2">
@@ -368,6 +369,24 @@
             </select>
           </label>
           <label class="field checkbox-field inline-check">
+            <input id="set-pack-discount" type="checkbox" checked />
+            <span>📦 Ofertar descuento por pack en piezas 3D (IA + anuncios)</span>
+          </label>
+          <div class="row-2">
+            <label class="field">
+              <span>Dto. 2 unidades (%)</span>
+              <input id="set-pack-2-pct" type="number" min="0" max="50" value="10" />
+            </label>
+            <label class="field">
+              <span>Dto. 3+ unidades (%)</span>
+              <input id="set-pack-3-pct" type="number" min="0" max="50" value="15" />
+            </label>
+          </div>
+          <label class="field checkbox-field inline-check">
+            <input id="set-cold-followup" type="checkbox" />
+            <span>❄️ Seguimiento automático 24h en chats fríos (solo 1 vez si no compran)</span>
+          </label>
+          <label class="field checkbox-field inline-check">
             <input id="set-weekly-summary" type="checkbox" checked />
             <span>📊 Resumen semanal automático (domingos 21:00)</span>
           </label>
@@ -426,12 +445,10 @@
           <div id="ha-alexa-box" class="form-stack hidden">
             <div class="divider"></div>
             <h3>🗣️ Avisos por voz en Alexa</h3>
-            <label class="field">
-              <span>Altavoz Alexa Echo</span>
-              <select id="set-alexa-service">
-                <option value="">Desactivado</option>
-              </select>
-            </label>
+            <div class="field">
+              <span>Altavoces Alexa Echo (marca uno o varios)</span>
+              <div id="set-alexa-services-list" class="alexa-checks"></div>
+            </div>
             <label class="field">
               <span>Cuándo avisa Alexa</span>
               <select id="set-alexa-mode">
@@ -583,6 +600,14 @@
       <button id="btn-chat-to-order" class="icon-btn" title="Crear pedido 3D desde este chat">🖨️+</button>
     </div>
     <div id="chat-messages" class="chat-messages"></div>
+    <div id="chat-ai-draft-box" class="ai-draft-box hidden">
+      <div class="ai-draft-label">✨ Borrador sugerido por la IA:</div>
+      <div id="chat-ai-draft-text" class="ai-draft-text"></div>
+      <div class="ai-draft-actions">
+        <button id="btn-use-ai-draft" type="button" class="btn btn-secondary">✏️ Usar / editar</button>
+        <button id="btn-send-ai-draft" type="button" class="btn btn-primary">📤 Enviar ya</button>
+      </div>
+    </div>
     <div class="quick-replies">
       <button class="chip chip-ai" data-ai-tone="amable">✨ Amable</button>
       <button class="chip chip-ai" data-ai-tone="seguimiento">✨ Seguimiento</button>
@@ -673,6 +698,7 @@
         <label class="field">
           <span>Descripción</span>
           <textarea id="edit-description" rows="5" maxlength="640"></textarea>
+          <button id="btn-edit-pack-text" type="button" class="chip chip-ai" style="align-self:flex-start;margin-top:4px;">📦 + Descuento por pack (10% / 15%)</button>
         </label>
         <button type="submit" class="btn btn-primary btn-full">Guardar cambios</button>
       </form>
@@ -917,6 +943,20 @@
             <input id="exp-grams" type="number" step="1" min="0" placeholder="1000" />
           </label>
         </div>
+        <div class="row-2">
+          <label class="field">
+            <span>Color / Material (IA)</span>
+            <input id="exp-color" type="text" placeholder="Ej. PLA Basic Negro" />
+          </label>
+          <label class="field">
+            <span>Código Bambu / Enlace</span>
+            <input id="exp-bambu-code" type="text" placeholder="Ej. 10101 o URL Bambu" />
+          </label>
+        </div>
+        <label class="field checkbox-field inline-check">
+          <input id="exp-in-stock" type="checkbox" checked />
+          <span>🎨 Disponible en stock para imprimir (la IA lo ofrece en chats)</span>
+        </label>
         <label class="field">
           <span>Notas (marca, proveedor...)</span>
           <textarea id="exp-notes" rows="2" placeholder="Ej. Bambu Lab / Sunlu Amazon..."></textarea>
@@ -1207,6 +1247,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.16.2"></script>
+  <script src="./static/app.js?v=2.17.0"></script>
 </body>
 </html>

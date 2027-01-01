@@ -1081,3 +1081,28 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
   }
   #tab-dashboard .dash-col-side .card:last-child { margin-bottom: 0; }
 }
+
+.alexa-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.ai-draft-box {
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  background: rgba(19, 193, 172, 0.1);
+  border: 1px solid rgba(19, 193, 172, 0.35);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-draft-label { font-size: 11px; font-weight: 700; color: var(--primary); }
+.ai-draft-text { font-size: 13px; color: var(--text); line-height: 1.35; }
+.ai-draft-actions { display: flex; gap: 8px; }
+.ai-draft-actions .btn { padding: 6px 10px; font-size: 12px; }

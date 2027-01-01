@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.16.2";
+const CLIENT_VERSION = "2.17.0";
 
 const state = {
   profiles: [],
@@ -389,6 +389,10 @@ async function loadSettings() {
   $("#set-uncertain-mode").value = data.auto_reply_uncertain_mode || "check_and_confirm";
   $("#set-seller-rules").value = data.seller_rules || "";
   $("#set-negotiation-pct").value = String(data.negotiation_max_pct || 0);
+  $("#set-pack-discount").checked = data.pack_discount_enabled !== false;
+  $("#set-pack-2-pct").value = String(data.pack_2_pct ?? 10);
+  $("#set-pack-3-pct").value = String(data.pack_3_pct ?? 15);
+  $("#set-cold-followup").checked = Boolean(data.cold_followup_enabled);
   $("#set-weekly-summary").checked = data.weekly_summary_enabled !== false;
   $("#set-auto-republish").checked = Boolean(data.auto_republish_enabled);
   $("#set-republish-days").value = String(data.auto_republish_days || 20);
@@ -434,11 +438,20 @@ async function loadSettings() {
   const alexas = data.alexa_services || [];
   if (alexas.length) {
     alexaBox.classList.remove("hidden");
-    const alexaSel = $("#set-alexa-service");
-    alexaSel.innerHTML = `<option value="">Desactivado</option>` +
-      alexas
-        .map((s) => `<option value="${escapeHtml(s)}"${s === data.alexa_service ? " selected" : ""}>${escapeHtml(s.replace("notify.alexa_media_", "Alexa · "))}</option>`)
-        .join("");
+    const selectedSet = new Set(
+      Array.isArray(data.selected_alexa_services) && data.selected_alexa_services.length
+        ? data.selected_alexa_services
+        : data.alexa_service
+          ? [data.alexa_service]
+          : []
+    );
+    $("#set-alexa-services-list").innerHTML = alexas
+      .map((s) => {
+        const label = s.replace("notify.alexa_media_", "").replace(/_/g, " ");
+        const checked = selectedSet.has(s) ? " checked" : "";
+        return `<label class="checkbox-field inline-check"><input type="checkbox" class="alexa-svc-chk" value="${escapeHtml(s)}"${checked} /><span>🗣️ ${escapeHtml(label)}</span></label>`;
+      })
+      .join("");
     $("#set-alexa-mode").value = data.alexa_mode || "sales_only";
     $("#set-alexa-start").value = String(data.alexa_start_hour ?? 9);
     $("#set-alexa-end").value = String(data.alexa_end_hour ?? 21);
@@ -454,6 +467,10 @@ $("#btn-save-settings").addEventListener("click", async () => {
     auto_reply_uncertain_mode: $("#set-uncertain-mode").value,
     seller_rules: $("#set-seller-rules").value.trim(),
     negotiation_max_pct: Number($("#set-negotiation-pct").value || 0),
+    pack_discount_enabled: $("#set-pack-discount").checked,
+    pack_2_pct: Number($("#set-pack-2-pct").value || 10),
+    pack_3_pct: Number($("#set-pack-3-pct").value || 15),
+    cold_followup_enabled: $("#set-cold-followup").checked,
     weekly_summary_enabled: $("#set-weekly-summary").checked,
     auto_republish_enabled: $("#set-auto-republish").checked,
     auto_republish_days: Number($("#set-republish-days").value || 20),
@@ -465,7 +482,7 @@ $("#btn-save-settings").addEventListener("click", async () => {
     poll_interval_minutes: Number($("#set-poll-mins").value || 0),
   };
   if (!$("#ha-alexa-box").classList.contains("hidden")) {
-    payload.alexa_service = $("#set-alexa-service").value;
+    payload.selected_alexa_services = $$(".alexa-svc-chk:checked").map((c) => c.value);
     payload.alexa_mode = $("#set-alexa-mode").value;
     payload.alexa_start_hour = Number($("#set-alexa-start").value || 9);
     payload.alexa_end_hour = Number($("#set-alexa-end").value || 21);
@@ -738,8 +755,35 @@ async function openChat(convId) {
     return;
   }
   state.activeMessages = data.messages || [];
+  const draftBox = $("#chat-ai-draft-box");
+  if (draftBox) {
+    if (data.ai_draft && data.ai_draft.text) {
+      $("#chat-ai-draft-text").textContent = data.ai_draft.text;
+      draftBox.classList.remove("hidden");
+    } else {
+      draftBox.classList.add("hidden");
+      $("#chat-ai-draft-text").textContent = "";
+    }
+  }
   renderMessages();
 }
+
+$("#btn-use-ai-draft")?.addEventListener("click", () => {
+  const txt = $("#chat-ai-draft-text")?.textContent?.trim() || "";
+  if (txt) {
+    $("#reply-input").value = txt;
+    $("#reply-input").focus();
+  }
+  $("#chat-ai-draft-box")?.classList.add("hidden");
+});
+
+$("#btn-send-ai-draft")?.addEventListener("click", async () => {
+  const txt = $("#chat-ai-draft-text")?.textContent?.trim() || "";
+  if (!txt || !state.activeConv) return;
+  $("#reply-input").value = txt;
+  $("#chat-ai-draft-box")?.classList.add("hidden");
+  $("#reply-form").dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+});
 
 function renderMessages() {
   const box = $("#chat-messages");
@@ -2644,6 +2688,9 @@ function openExpenseModal(expId = null, asDuplicate = false) {
   $("#exp-title").value = existing ? existing.title : "";
   $("#exp-amount").value = existing ? existing.amount : "";
   $("#exp-grams").value = existing ? (existing.grams || "") : "";
+  $("#exp-color").value = existing ? (existing.color || "") : "";
+  $("#exp-bambu-code").value = existing ? (existing.bambu_code || "") : "";
+  $("#exp-in-stock").checked = existing ? (existing.in_stock !== false) : true;
   $("#exp-notes").value = existing ? (existing.notes || "") : "";
   $("#exp-scan-box").classList.toggle("hidden", isEdit);
   $("#exp-scan-results").classList.add("hidden");
@@ -2740,6 +2787,9 @@ $("#expense-form").addEventListener("submit", async (e) => {
     title: $("#exp-title").value.trim(),
     amount: Number($("#exp-amount").value || 0),
     grams: Number($("#exp-grams").value || 0),
+    color: $("#exp-color").value.trim(),
+    bambu_code: $("#exp-bambu-code").value.trim(),
+    in_stock: $("#exp-in-stock").checked,
     notes: $("#exp-notes").value.trim(),
   };
   const path = id ? `expenses/${encodeURIComponent(id)}` : "expenses";
@@ -4635,5 +4685,23 @@ async function bootApp() {
     }
   }
 }
+
+function appendPackDiscountText(el) {
+  if (!el) return;
+  const p2 = Number($("#set-pack-2-pct")?.value ?? 10);
+  const p3 = Number($("#set-pack-3-pct")?.value ?? 15);
+  const snippet = `📦 Descuento por cantidad: 2 uds (-${p2}%) · 3 o más uds (-${p3}%). ¡Escríbeme y te preparo el pack!`;
+  const cur = (el.value || "").trim();
+  if (cur.includes("Descuento por cantidad")) {
+    showToast("Ya incluye el texto de descuento por pack");
+    return;
+  }
+  const next = cur ? `${cur}\n\n${snippet}` : snippet;
+  el.value = next.slice(0, 640);
+  showToast("Texto de descuento añadido ✓");
+}
+
+$("#btn-pub-pack-text")?.addEventListener("click", () => appendPackDiscountText($("#pub-description")));
+$("#btn-edit-pack-text")?.addEventListener("click", () => appendPackDiscountText($("#edit-description")));
 
 bootApp();

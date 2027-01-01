@@ -177,8 +177,20 @@ def _weekly_summary_enabled() -> bool:
     return bool(_load_settings().get("weekly_summary_enabled", True))
 
 
+def _alexa_services() -> list[str]:
+    st = _load_settings()
+    raw = st.get("alexa_services")
+    if isinstance(raw, list):
+        svcs = [str(s).strip() for s in raw if str(s).strip()]
+        if svcs:
+            return list(dict.fromkeys(svcs))
+    single = str(st.get("alexa_service") or "").strip()
+    return [single] if single else []
+
+
 def _alexa_service() -> str:
-    return str(_load_settings().get("alexa_service") or "").strip()
+    svcs = _alexa_services()
+    return svcs[0] if svcs else ""
 
 
 def _alexa_hours() -> tuple[int, int]:
@@ -194,16 +206,26 @@ def _alexa_hours() -> tuple[int, int]:
 def _load_autoreply_state() -> dict[str, Any]:
     try:
         if AUTOREPLY_STATE_PATH.exists():
-            return json.loads(AUTOREPLY_STATE_PATH.read_text(encoding="utf-8"))
+            d = json.loads(AUTOREPLY_STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                d.setdefault("drafts", {})
+                d.setdefault("followed_up_convs", [])
+                return d
     except Exception:
         pass
-    return {"initialized": False, "processed_ids": [], "logs": []}
+    return {"initialized": False, "processed_ids": [], "logs": [], "drafts": {}, "followed_up_convs": []}
 
 
 def _save_autoreply_state(st: dict[str, Any]) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     st["processed_ids"] = list(dict.fromkeys(st.get("processed_ids") or []))[-500:]
+    st["followed_up_convs"] = list(dict.fromkeys(st.get("followed_up_convs") or []))[-500:]
     st["logs"] = (st.get("logs") or [])[:40]
+    drafts = st.get("drafts") if isinstance(st.get("drafts"), dict) else {}
+    if len(drafts) > 40:
+        items_sorted = sorted(drafts.items(), key=lambda kv: (kv[1] or {}).get("ts", 0), reverse=True)[:40]
+        drafts = dict(items_sorted)
+    st["drafts"] = drafts
     AUTOREPLY_STATE_PATH.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -300,8 +322,8 @@ def _send_webpush_sync(title: str, body: str, conv_id: str = "", badge_count: in
 
 
 def _send_alexa_tts_sync(message: str, ignore_hours: bool = False) -> tuple[bool, str]:
-    svc = _alexa_service()
-    if not SUPERVISOR_TOKEN or not svc:
+    svcs = _alexa_services()
+    if not SUPERVISOR_TOKEN or not svcs:
         return False, "Alexa no configurada."
     if not ignore_hours:
         now_h = datetime.now().hour
@@ -312,23 +334,30 @@ def _send_alexa_tts_sync(message: str, ignore_hours: bool = False) -> tuple[bool
         else:
             if not (now_h >= start_h or now_h < end_h):
                 return False, "Fuera de horario diurno de Alexa."
-    svc_clean = svc.replace("notify.", "", 1) if svc.startswith("notify.") else svc
-    url = f"http://supervisor/core/api/services/notify/{svc_clean}"
+    sent_count = 0
+    last_err = ""
     body = json.dumps({"message": message, "data": {"type": "tts"}}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return 200 <= r.status < 300, "Aviso enviado a Alexa"
-    except Exception as exc:
-        return False, str(exc)
+    for svc in svcs:
+        svc_clean = svc.replace("notify.", "", 1) if svc.startswith("notify.") else svc
+        url = f"http://supervisor/core/api/services/notify/{svc_clean}"
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                if 200 <= r.status < 300:
+                    sent_count += 1
+        except Exception as exc:
+            last_err = str(exc)
+    if sent_count > 0:
+        return True, f"Aviso enviado a {sent_count} altavoz(es) Alexa"
+    return False, (last_err or "Error enviando a Alexa")
 
 
 def _notify_all_sync(
@@ -1130,27 +1159,40 @@ def _decide_auto_reply_sync(
         if m.get("text")
     )
     rules = _seller_rules()
+    st_cfg = _load_settings()
     ams_colors = _bambu_ams_colors_summary_sync()
+    stock_colors = _filament_stock_colors_summary_sync()
     ams_block = f"Colores/filamentos cargados ahora mismo en la impresora 3D (AMS): {ams_colors}\n" if ams_colors else ""
+    stock_block = f"Otros colores/filamentos disponibles en stock para imprimir bajo pedido: {stock_colors}\n" if stock_colors else ""
+    pack_on = st_cfg.get("pack_discount_enabled", True)
+    p2 = int(st_cfg.get("pack_2_pct") if st_cfg.get("pack_2_pct") is not None else 10)
+    p3 = int(st_cfg.get("pack_3_pct") if st_cfg.get("pack_3_pct") is not None else 15)
+    pack_rule = (
+        f"Descuentos por cantidad en piezas 3D: {p2}% de descuento llevando 2 unidades y {p3}% llevando 3 o más unidades. "
+        "Si el comprador pregunta por varias unidades, precio por cantidad o es un producto 3D donde encaje de forma natural, ofrécele este descuento y dile que le preparas el pack.\n"
+        if pack_on
+        else ""
+    )
     prompt = (
         "Eres el asistente de un vendedor particular en Wallapop España. "
         "Analiza el último mensaje del comprador y decide qué hacer.\n\n"
         f"Artículo: {item_title} ({item_price} €)\n"
         f"Descripción del anuncio: {item_description or '(no disponible)'}\n"
         f"Reglas del vendedor: {rules}\n"
-        f"{ams_block}\n"
+        f"{ams_block}"
+        f"{stock_block}"
+        f"{pack_rule}\n"
         f"Conversación reciente:\n{transcript}\n\n"
         "Clasifica en EXACTAMENTE uno de estos 3 valores para 'decision':\n"
-        "1. 'reply': SOLO si estás 100% seguro de la respuesta según el anuncio o las reglas del vendedor "
-        "(por ejemplo: sigue disponible, sí hago envíos, se recoge en la ciudad indicada, o un dato que aparece explícitamente en la descripción). "
+        "1. 'reply': SOLO si estás 100% seguro de la respuesta según el anuncio, los colores disponibles o las reglas del vendedor "
+        "(por ejemplo: sigue disponible, sí hago envíos, se recoge en la ciudad indicada, colores disponibles, o un dato que aparece explícitamente en la descripción). "
         "Si el comprador pide tu número de teléfono o WhatsApp para hablar o enviarte detalles/fotos, respóndele amablemente facilitándole tu WhatsApp/teléfono: 641112426. "
         + (
-            f"Si el comprador regatea y su oferta está dentro de un descuento máximo del {int(_load_settings().get('negotiation_max_pct') or 0)}% sobre {item_price} €, puedes responder amablemente aceptando o proponiendo cerrar el trato por Wallapop. "
-            if int(_load_settings().get("negotiation_max_pct") or 0) > 0
+            f"Si el comprador regatea y su oferta está dentro de un descuento máximo del {int(st_cfg.get('negotiation_max_pct') or 0)}% sobre {item_price} €, puedes responder amablemente aceptando o proponiendo cerrar el trato por Wallapop. "
+            if int(st_cfg.get("negotiation_max_pct") or 0) > 0
             else ""
         )
-        + "Si el artículo es de impresión 3D y encaja de forma natural, puedes ofrecer personalización de color o pack de varias unidades con descuento (sin sonar forzado).\n"
-        "2. 'check_and_confirm': Si el comprador pregunta un detalle físico, de estado, medidas, piezas o accesorios concretos "
+        + "\n2. 'check_and_confirm': Si el comprador pregunta un detalle físico, de estado, medidas, piezas o accesorios concretos "
         "(como si incluye monedas, cables, caja, medidas exactas, etc.) que NO está seguro en la descripción y requiere que el vendedor lo revise en casa.\n"
         "3. 'escalate': Si es una oferta/regateo fuerte fuera de margen, queja, petición de pago externo sospechoso, conversación ambigua o cualquier cosa delicada.\n\n"
         "Devuelve EXCLUSIVAMENTE un JSON con:\n"
@@ -1158,12 +1200,13 @@ def _decide_auto_reply_sync(
         "- reply_text: texto corto, natural y cercano en español de España (1-2 frases, sin comillas). "
         "Para 'check_and_confirm', di algo natural como '¡Hola! Déjame que lo mire bien en casa y te confirmo enseguida 😊'. "
         "Para 'escalate', deja cadena vacía.\n"
+        "- suggested_reply: SIEMPRE rellena este campo con la mejor respuesta sugerida en español (1-2 frases) lista para que el vendedor la envíe o edite si se escala o queda pendiente.\n"
         "- summary: resumen de 1 frase en español de qué pregunta el comprador.\n"
     )
     payload, _ = _call_gemini_sync([{"text": prompt}], expect_json=True)
     if payload.get("ok") and isinstance(payload.get("result"), dict):
         return payload["result"]
-    return {"decision": "escalate", "reply_text": "", "summary": payload.get("error", "Error IA")}
+    return {"decision": "escalate", "reply_text": "", "suggested_reply": "", "summary": payload.get("error", "Error IA")}
 
 
 def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
@@ -1255,6 +1298,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                 dec = _decide_auto_reply_sync(item_title, item_price, item_desc, buyer, ordered_msgs)
                 decision = str(dec.get("decision") or "escalate").strip().lower()
                 reply_text = str(dec.get("reply_text") or "").strip()
+                suggested_reply = str(dec.get("suggested_reply") or "").strip()
                 summary = str(dec.get("summary") or incoming_text[:100]).strip()
                 sent_text = ""
 
@@ -1262,6 +1306,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                     r = client.reply_to_conversation(conv_id, reply_text)
                     if r.ok:
                         sent_text = reply_text
+                        st.setdefault("drafts", {}).pop(conv_id, None)
                         _mark_chat_read(conv_id, mid)
                         if notify_on:
                             _notify_all_sync(
@@ -1276,6 +1321,12 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                         r = client.reply_to_conversation(conv_id, reply_text)
                         if r.ok:
                             sent_text = reply_text
+                    if suggested_reply:
+                        st.setdefault("drafts", {})[conv_id] = {
+                            "text": suggested_reply,
+                            "summary": summary,
+                            "ts": int(time.time() * 1000),
+                        }
                     if notify_on:
                         _notify_all_sync(
                             f"⚠️ Pendiente de confirmar · {buyer}",
@@ -1286,6 +1337,12 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                             badge_count=1,
                         )
                 else:
+                    if suggested_reply:
+                        st.setdefault("drafts", {})[conv_id] = {
+                            "text": suggested_reply,
+                            "summary": summary,
+                            "ts": int(time.time() * 1000),
+                        }
                     if notify_on:
                         _notify_all_sync(
                             f"💬 Wallapop (requiere tu respuesta) · {buyer}",
@@ -2005,6 +2062,117 @@ def _bambu_ams_colors_summary_sync() -> str:
         return ""
 
 
+def _filament_stock_colors_summary_sync() -> str:
+    try:
+        data = _load_orders_3d()
+        expenses = data.get("expenses") or []
+        seen: list[str] = []
+        for e in expenses:
+            in_stock = e.get("in_stock")
+            color = str(e.get("color") or "").strip()
+            code = str(e.get("bambu_code") or "").strip()
+            title = str(e.get("title") or "").strip()
+            if in_stock is False:
+                continue
+            if not color and not code:
+                # Si es una bobina escaneada/guardada con PLA/PETG/TPU/ABS en el título
+                if any(k in title.upper() for k in ("PLA", "PETG", "TPU", "ABS", "ASA")):
+                    color = title
+            if not color:
+                continue
+            label = f"{color} ({code})" if code and code not in color else color
+            if label not in seen:
+                seen.append(label)
+        return ", ".join(seen[:20])
+    except Exception:
+        return ""
+
+
+def _run_cold_followup_once_sync() -> int:
+    st_cfg = _load_settings()
+    if not st_cfg.get("cold_followup_enabled", False) or not _ai_active():
+        return 0
+    now_dt = datetime.now()
+    if not (10 <= now_dt.hour < 21 or (now_dt.hour == 21 and now_dt.minute < 30)):
+        return 0
+    hours = max(12, min(72, int(st_cfg.get("cold_followup_hours") or 24)))
+    min_age_ms = hours * 3600 * 1000
+    max_age_ms = 72 * 3600 * 1000
+    now_ms = int(time.time() * 1000)
+
+    ar_st = _load_autoreply_state()
+    done_convs = set(ar_st.get("followed_up_convs") or [])
+    sent_count = 0
+
+    for prof in _active_profiles():
+        pid = prof.get("id", "primary")
+        try:
+            client = _get_client(pid)
+            resp = client.inbox()
+            if not resp.ok or not isinstance(resp.data, dict):
+                continue
+            convs = resp.data.get("conversations", [])
+            for c in convs[:25]:
+                conv_id = str(c.get("hash") or "")
+                if not conv_id or conv_id in done_convs:
+                    continue
+                item = c.get("item") or {}
+                if not item.get("is_mine") or item.get("status") != "published":
+                    continue
+                msgs = (c.get("messages") or {}).get("messages") or []
+                if not msgs:
+                    continue
+                last = msgs[0]
+                if str(last.get("type") or "text") != "text":
+                    continue
+                last_ts = int(last.get("timestamp") or 0)
+                if not last_ts:
+                    continue
+                age_ms = now_ms - last_ts
+                if age_ms < min_age_ms or age_ms > max_age_ms:
+                    continue
+
+                buyer = (c.get("with_user") or {}).get("name", "Comprador")
+                item_title = item.get("title", "Artículo")
+                # Marcar como procesado ANTES de enviar para garantizar 1 sola vez aunque no conteste
+                done_convs.add(conv_id)
+                ar_st.setdefault("followed_up_convs", []).append(conv_id)
+
+                prompt = (
+                    f"Eres un vendedor particular en Wallapop España. El comprador {buyer} preguntó por '{item_title}' "
+                    f"hace más de {hours} horas y el chat se quedó parado sin comprar.\n"
+                    "Escribe un único mensaje muy breve, amable y cero agresivo (1-2 frases) preguntándole si sigue interesado/a "
+                    "y recordando que sigue disponible y se puede enviar rápido. Sin comillas."
+                )
+                payload, _ = _call_gemini_sync([{"text": prompt}], expect_json=False)
+                msg_out = ""
+                if payload.get("ok") and isinstance(payload.get("text"), str):
+                    msg_out = payload["text"].strip().strip('"')
+                if not msg_out:
+                    msg_out = f"¡Hola {buyer}! ¿Sigues interesado/a en {item_title}? Sigue disponible, si lo quieres te lo puedo preparar para envío rápido 😊"
+                r = client.reply_to_conversation(conv_id, msg_out)
+                if r.ok:
+                    sent_count += 1
+                    ar_st.setdefault("logs", []).insert(0, {
+                        "ts": now_ms,
+                        "buyer": buyer,
+                        "item": item_title,
+                        "incoming": f"(Chat frío >{hours}h)",
+                        "decision": "followup",
+                        "reply_sent": msg_out,
+                        "summary": f"Seguimiento automático 24h enviado (1ª y única vez)",
+                    })
+                    break  # máximo 1 por ciclo para no hacer spam
+        except Exception:
+            continue
+
+    if sent_count or len(done_convs) != len(ar_st.get("followed_up_convs") or []):
+        _save_autoreply_state(ar_st)
+    else:
+        _save_autoreply_state(ar_st)
+    return sent_count
+
+
 BAMBU_BUYER_QUEUE_PATH = DATA_DIR / "bambu_buyer_notify_queue.json"
 
 
@@ -2548,6 +2716,7 @@ async def _background_watcher() -> None:
     last_metrics_warm = 0.0
     last_uptime_check = 0.0
     last_sales_check = 0.0
+    last_cold_followup = 0.0
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_ig_scheduled_jobs_sync)
@@ -2561,6 +2730,9 @@ async def _background_watcher() -> None:
         if time.time() - last_sales_check >= 180:
             await anyio.to_thread.run_sync(_check_sales_shipping_sync)
             last_sales_check = time.time()
+        if time.time() - last_cold_followup >= 1800:
+            await anyio.to_thread.run_sync(_run_cold_followup_once_sync)
+            last_cold_followup = time.time()
         if time.time() - last_metrics_warm >= 900:
             await anyio.to_thread.run_sync(_prewarm_items_metrics_sync)
             last_metrics_warm = time.time()
@@ -2680,7 +2852,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.16.2",
+            "version": "2.17.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2720,6 +2892,11 @@ async def api_settings_get(request: Request) -> JSONResponse:
             "auto_reply_enabled": _auto_reply_enabled(),
             "auto_reply_uncertain_mode": _auto_reply_uncertain_mode(),
             "negotiation_max_pct": int(_load_settings().get("negotiation_max_pct") or 0),
+            "pack_discount_enabled": bool(st_all.get("pack_discount_enabled", True)),
+            "pack_2_pct": int(st_cfg := st_all.get("pack_2_pct") if st_all.get("pack_2_pct") is not None else 10),
+            "pack_3_pct": int(st_all.get("pack_3_pct") if st_all.get("pack_3_pct") is not None else 15),
+            "cold_followup_enabled": bool(st_all.get("cold_followup_enabled", False)),
+            "cold_followup_hours": int(st_all.get("cold_followup_hours") or 24),
             "seller_rules": _seller_rules(),
             "weekly_summary_enabled": _weekly_summary_enabled(),
             "auto_reply_logs": (st.get("logs") or [])[:15],
@@ -2731,6 +2908,7 @@ async def api_settings_get(request: Request) -> JSONResponse:
             "poll_interval_minutes": _poll_minutes(),
             "notify_service": _notify_service(),
             "alexa_service": _alexa_service(),
+            "selected_alexa_services": _alexa_services(),
             "alexa_mode": _alexa_mode(),
             "alexa_start_hour": start_h,
             "alexa_end_hour": end_h,
@@ -2759,6 +2937,16 @@ async def api_settings_save(request: Request) -> JSONResponse:
         updates["seller_rules"] = str(body["seller_rules"] or "").strip()
     if "negotiation_max_pct" in body:
         updates["negotiation_max_pct"] = max(0, min(30, int(body["negotiation_max_pct"] or 0)))
+    if "pack_discount_enabled" in body:
+        updates["pack_discount_enabled"] = bool(body["pack_discount_enabled"])
+    if "pack_2_pct" in body:
+        updates["pack_2_pct"] = max(0, min(50, int(body["pack_2_pct"] or 0)))
+    if "pack_3_pct" in body:
+        updates["pack_3_pct"] = max(0, min(50, int(body["pack_3_pct"] or 0)))
+    if "cold_followup_enabled" in body:
+        updates["cold_followup_enabled"] = bool(body["cold_followup_enabled"])
+    if "cold_followup_hours" in body:
+        updates["cold_followup_hours"] = max(12, min(72, int(body["cold_followup_hours"] or 24)))
     if "ai_budget_eur" in body:
         try:
             u = _load_ai_usage()
@@ -2788,8 +2976,14 @@ async def api_settings_save(request: Request) -> JSONResponse:
         updates["auto_republish_per_day"] = 2 if int(body["auto_republish_per_day"] or 1) >= 2 else 1
     if "auto_republish_use_ai" in body:
         updates["auto_republish_use_ai"] = bool(body["auto_republish_use_ai"])
-    if "alexa_service" in body:
-        updates["alexa_service"] = str(body["alexa_service"] or "").strip()
+    if "selected_alexa_services" in body and isinstance(body["selected_alexa_services"], list):
+        svcs = [str(s).strip() for s in body["selected_alexa_services"] if str(s).strip()]
+        updates["alexa_services"] = list(dict.fromkeys(svcs))
+        updates["alexa_service"] = svcs[0] if svcs else ""
+    elif "alexa_service" in body:
+        val = str(body["alexa_service"] or "").strip()
+        updates["alexa_service"] = val
+        updates["alexa_services"] = [val] if val else []
     if "alexa_mode" in body:
         am = str(body["alexa_mode"] or "sales_only").strip()
         if am in ("sales_only", "all"):
@@ -3107,7 +3301,9 @@ async def api_conversation(request: Request) -> JSONResponse:
             msgs.sort(key=lambda x: x["timestamp"])
             if msgs and msgs[-1].get("id"):
                 _mark_chat_read(conv_id, str(msgs[-1]["id"]))
-            return {"ok": True, "messages": msgs}, 200
+            ar_st = _load_autoreply_state()
+            ai_draft = (ar_st.get("drafts") or {}).get(conv_id)
+            return {"ok": True, "messages": msgs, "ai_draft": ai_draft}, 200
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
 
@@ -3131,6 +3327,10 @@ async def api_reply(request: Request) -> JSONResponse:
             ok = bool(resp.ok)
             if ok:
                 _mark_chat_read(conv_id, "self_replied")
+                ar_st = _load_autoreply_state()
+                if conv_id in (ar_st.get("drafts") or {}):
+                    ar_st["drafts"].pop(conv_id, None)
+                    _save_autoreply_state(ar_st)
             return {
                 "ok": ok,
                 "delivery": report.get("delivery", "sent"),
@@ -3714,6 +3914,9 @@ async def api_expense_save(request: Request) -> JSONResponse:
             "title": title,
             "amount": round(max(0.0, float(body.get("amount") or 0)), 2),
             "grams": max(0.0, float(body.get("grams") or 0)),
+            "color": str(body.get("color") or "").strip(),
+            "bambu_code": str(body.get("bambu_code") or "").strip(),
+            "in_stock": bool(body.get("in_stock", True)),
             "notes": str(body.get("notes") or "").strip(),
             "updated_at": now_ms,
         }
@@ -3767,6 +3970,9 @@ async def api_expense_batch(request: Request) -> JSONResponse:
                     "title": title,
                     "amount": round(max(0.0, float(it.get("amount") or 0)), 2),
                     "grams": max(0.0, float(it.get("grams") or 0)),
+                    "color": str(it.get("color") or "").strip(),
+                    "bambu_code": str(it.get("bambu_code") or "").strip(),
+                    "in_stock": bool(it.get("in_stock", True)),
                     "notes": str(it.get("notes") or "").strip(),
                     "created_at": now_ms + idx,
                     "updated_at": now_ms + idx,
@@ -3803,6 +4009,8 @@ async def api_ai_scan_expenses(request: Request) -> JSONResponse:
         "- title: string\n"
         "- amount: number (con 2 decimales, ej. 10.77)\n"
         "- grams: number (entero en gramos, ej. 1000)\n"
+        "- color: string (ej. 'PLA Basic Marrón cacao', o vacío si no es filamento)\n"
+        "- bambu_code: string (código numérico de Bambu Lab ej. '10802', o vacío)\n"
         "- notes: string\n"
     )
     parts = [

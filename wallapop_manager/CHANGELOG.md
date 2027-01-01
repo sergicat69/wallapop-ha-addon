@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 2.17.0
+- **🗣️ Varios altavoces Alexa a la vez:** en Ajustes puedes marcar con casillas exactamente en qué altavoces Echo de tu casa quieres que suenen los avisos.
+- **✨ Borrador IA en chats escalados:** cuando la IA escala un mensaje para que respondas tú, prepara igualmente un borrador sugerido dentro del chat listo para usar o enviar en 1 toque.
+- **🎨 Colores y código Bambu Lab en gastos de filamento:** añade color/material, código o enlace de Bambu Lab y si lo tienes en stock para que la IA sepa todos tus colores disponibles al responder a compradores.
+- **❄️ Seguimiento automático 24h en chats fríos (1 sola vez):** rescata automáticamente chats que llevan 24h sin cerrar compra enviando un recordatorio amable una única vez.
+- **📦 Descuentos por pack (10% 2 uds / 15% 3+ uds):** configurables para que la IA los ofrezca en el chat y botón rápido para añadir el texto de descuento en tus anuncios.
+
 ## 2.16.2
 - **🤖 Detección automática del QR de etiqueta (Correos / InPost):** la app consulta ahora directamente la página de etiqueta de Wallapop (`es.wallapop.com/.../shipping-label`) usando la sesión de tu perfil para extraer automáticamente la imagen `.png` de `wallapop-delivery-labels.wallapop.com` sin tener que copiar ni subir nada.
 
