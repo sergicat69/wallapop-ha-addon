@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.15.0";
+const CLIENT_VERSION = "2.15.1";
 
 const state = {
   profiles: [],
@@ -2293,7 +2293,7 @@ $("#btn-export-csv").addEventListener("click", () => {
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `FabricadoEn3D_${state.monthFilter === "all" ? "completo" : state.monthFilter}.csv`;
+  a.download = `SBFORMA_${state.monthFilter === "all" ? "completo" : state.monthFilter}.csv`;
   a.click();
   showToast("CSV exportado para Excel 📤");
 });
@@ -3240,7 +3240,7 @@ async function renderBusinessTab(tab) {
         : "";
       return `
         <div class="qr-card-preview">
-          <img class="qr-brand" src="${window.location.origin}${window.location.pathname.replace(/\/[^/]*$/, "/")}static/app-icon.png?v=1.6.1" alt="FabricadoEn3D" />
+          <img class="qr-brand" src="${window.location.origin}${window.location.pathname.replace(/\/[^/]*$/, "/")}static/app-icon.png?v=1.6.1" alt="SBFORMA" />
           <h3>¡Gracias por tu compra! ✨</h3>
           <p>Si te ha gustado tu pedido, agradeceríamos muchísimo tus <strong>5 estrellas ⭐</strong> en Wallapop.<br/>¡También hacemos piezas y regalos <strong>3D a medida</strong>!</p>
           <div class="qr-coupon-pill">${escapeHtml(disc)} en tu próximo pedido · Código: ${escapeHtml(code)}</div>
@@ -3263,7 +3263,7 @@ async function renderBusinessTab(tab) {
       const card = buildCardHtml();
       const win = window.open("", "_blank");
       if (!win) return showToast("Permite ventanas emergentes para imprimir", 4000);
-      win.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"/><title>Tarjetas FabricadoEn3D</title>
+      win.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8"/><title>Tarjetas SBFORMA</title>
         <style>
           @page { size: A4; margin: 10mm; }
           body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fff; }
@@ -3383,7 +3383,7 @@ $("#btn-ig-schedule").addEventListener("click", async () => {
         image_b64: state.igB64,
         caption: $("#ig-caption").value,
         format: state.igFormat,
-        title: $("#edit-title").value || state.activeItem?.title || "FabricadoEn3D",
+        title: $("#edit-title").value || state.activeItem?.title || "SBFORMA",
         publish_at: at,
       }),
     });
@@ -3428,7 +3428,7 @@ async function generateIgContent(format, btnEl) {
         const bin = atob(data.image_b64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        state.igFile = new File([bytes], `FabricadoEn3D_${format}.jpg`, { type: mime });
+        state.igFile = new File([bytes], `SBFORMA_${format}.jpg`, { type: mime });
         state.igUrl = URL.createObjectURL(state.igFile);
         $("#ig-preview-img").src = state.igUrl;
         $("#ig-preview-img").classList.remove("hidden");
@@ -3495,14 +3495,14 @@ $("#btn-ig-share").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(text); } catch (_) {}
   if (navigator.share && state.igFile && navigator.canShare && navigator.canShare({ files: [state.igFile] })) {
     try {
-      await navigator.share({ files: [state.igFile], title: "FabricadoEn3D", text });
+      await navigator.share({ files: [state.igFile], title: "SBFORMA", text });
       return;
     } catch (_) {}
   }
   if (state.igUrl) {
     const a = document.createElement("a");
     a.href = state.igUrl;
-    a.download = state.igFile?.name || "FabricadoEn3D_IG.jpg";
+    a.download = state.igFile?.name || "SBFORMA_IG.jpg";
     a.click();
     showToast("Foto descargada y texto copiado al portapapeles 📋");
   }

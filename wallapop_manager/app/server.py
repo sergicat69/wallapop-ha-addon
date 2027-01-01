@@ -835,7 +835,7 @@ def _current_ai_usage_summary() -> dict[str, Any]:
 
 
 def _apply_watermark_bytes(raw_bytes: bytes) -> bytes:
-    """Stamp a clean, discrete FabricadoEn3D logo pill in the bottom-right corner."""
+    """Stamp a clean, discrete SBFORMA logo pill in the bottom-right corner."""
     try:
         from PIL import Image, ImageDraw, ImageFont
 
@@ -848,7 +848,7 @@ def _apply_watermark_bytes(raw_bytes: bytes) -> bytes:
         except Exception:
             font = ImageFont.load_default()
 
-        label = "FabricadoEn3D"
+        label = "SBFORMA"
         tmp_draw = ImageDraw.Draw(base)
         bbox = tmp_draw.textbbox((0, 0), label, font=font)
         tw = bbox[2] - bbox[0]
@@ -1481,7 +1481,7 @@ def _build_weekly_summary_sync() -> tuple[str, str]:
     ar_logs = _load_autoreply_state().get("logs") or []
     ai_week = sum(1 for l in ar_logs if int(l.get("ts") or 0) >= week_ago_ms and l.get("reply_sent"))
 
-    title = "📊 Resumen semanal · FabricadoEn3D"
+    title = "📊 Resumen semanal · SBFORMA"
     body = (
         f"Entregados: {len(deliv_week)} (+{profit_week:.2f} € beneficio) · "
         f"En curso: {in_prog} · Sin cobrar: {unpaid_total:.2f} € · "
@@ -2564,7 +2564,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.15.0",
+            "version": "2.15.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2712,7 +2712,7 @@ async def api_weekly_summary_test(request: Request) -> JSONResponse:
 async def api_alexa_test(request: Request) -> JSONResponse:
     ok, msg = await anyio.to_thread.run_sync(
         _send_alexa_tts_sync,
-        "Prueba de FabricadoEn3D en Wallapop. Los avisos por voz están funcionando correctamente.",
+        "Prueba de SBFORMA en Wallapop. Los avisos por voz están funcionando correctamente.",
         True,
     )
     return JSONResponse({"ok": ok, "message": msg}, status_code=(200 if ok else 400))
@@ -3156,18 +3156,18 @@ async def api_ai_instagram_post(request: Request) -> JSONResponse:
     def _run():
         prompt = (
             f"Redacta un texto corto, atractivo y profesional para publicar en Instagram ({'Historia/Story' if fmt == 'story' else 'Post de Feed'}) "
-            "de la marca 'FabricadoEn3D' en España.\n"
+            "de la marca 'SBFORMA' en España.\n"
             f"Producto: {title} ({price} €)\n"
             f"Detalles: {description[:400]}\n\n"
             "Incluye:\n"
             "- Un gancho llamativo con 1-2 emojis.\n"
             "- 2-3 puntos clave breves.\n"
             "- Llamada a la acción: '📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop (link en bio). ¡También hago encargos 3D a medida!'\n"
-            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#FabricadoEn3D #Impresion3D #BambuLab #RegalosOriginales ...).\n"
+            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#SBFORMA #Impresion3D #BambuLab #RegalosOriginales ...).\n"
             "Devuelve SOLO el texto listo para copiar y pegar."
         )
         txt_res, _ = _call_gemini_sync([{"text": prompt}], False)
-        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#FabricadoEn3D #Impresion3D #Wallapop"
+        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#SBFORMA #Impresion3D #Wallapop"
 
         img_b64 = ""
         mime_type = "image/jpeg"
@@ -3844,18 +3844,18 @@ async def api_ai_instagram_post(request: Request) -> JSONResponse:
     def _run():
         prompt = (
             f"Redacta un texto corto, atractivo y profesional para publicar en Instagram ({'Historia/Story' if fmt == 'story' else 'Post de Feed'}) "
-            "de la marca 'FabricadoEn3D' en España.\n"
+            "de la marca 'SBFORMA' en España.\n"
             f"Producto: {title} ({price} €)\n"
             f"Detalles: {description[:400]}\n\n"
             "Incluye:\n"
             "- Un gancho llamativo con 1-2 emojis.\n"
             "- 2-3 puntos clave breves.\n"
             "- Llamada a la acción: '📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop (link en bio). ¡También hago encargos 3D a medida!'\n"
-            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#FabricadoEn3D #Impresion3D #BambuLab #RegalosOriginales ...).\n"
+            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#SBFORMA #Impresion3D #BambuLab #RegalosOriginales ...).\n"
             "Devuelve SOLO el texto listo para copiar y pegar."
         )
         txt_res, _ = _call_gemini_sync([{"text": prompt}], False)
-        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#FabricadoEn3D #Impresion3D #Wallapop"
+        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#SBFORMA #Impresion3D #Wallapop"
 
         img_b64 = ""
         mime_type = "image/jpeg"
@@ -4070,18 +4070,18 @@ async def api_ai_instagram_post(request: Request) -> JSONResponse:
     def _run():
         prompt = (
             f"Redacta un texto corto, atractivo y profesional para publicar en Instagram ({'Historia/Story' if fmt == 'story' else 'Post de Feed'}) "
-            "de la marca 'FabricadoEn3D' en España.\n"
+            "de la marca 'SBFORMA' en España.\n"
             f"Producto: {title} ({price} €)\n"
             f"Detalles: {description[:400]}\n\n"
             "Incluye:\n"
             "- Un gancho llamativo con 1-2 emojis.\n"
             "- 2-3 puntos clave breves.\n"
             "- Llamada a la acción: '📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop (link en bio). ¡También hago encargos 3D a medida!'\n"
-            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#FabricadoEn3D #Impresion3D #BambuLab #RegalosOriginales ...).\n"
+            "- Al final, 10 hashtags virales de impresión 3D y ventas en España (#SBFORMA #Impresion3D #BambuLab #RegalosOriginales ...).\n"
             "Devuelve SOLO el texto listo para copiar y pegar."
         )
         txt_res, _ = _call_gemini_sync([{"text": prompt}], False)
-        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#FabricadoEn3D #Impresion3D #Wallapop"
+        caption = txt_res.get("text") if txt_res.get("ok") else f"✨ {title} ({price} €)\n\n📩 Escríbeme por DM o encuéntralo en mi perfil de Wallapop.\n#SBFORMA #Impresion3D #Wallapop"
 
         img_b64 = ""
         mime_type = "image/jpeg"

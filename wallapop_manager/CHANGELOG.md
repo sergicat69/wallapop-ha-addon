@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.15.1
+- **🏷️ Rebranding completo a SBFORMA:** actualizado el nombre de la aplicación y marca a **SBFORMA** en la PWA (`manifest.json`), pestaña del navegador, cabecera, pantalla de bloqueo, sello de fotos Nano Banana, tarjetas QR, Instagram y avisos.
+
 ## 2.15.0
 - **🤖 Auto-crear Pedido 3D al entrar una venta nueva:** cada venta nueva en Wallapop crea automáticamente su Pedido 3D en `En curso` (con comprador y precio) listo para ligar a Bambulina.
 - **🖨️ Cola de piezas por imprimir:** nueva tarjeta en `Pedidos 3D` con los pedidos en curso que aún no tienen impresión ligada en Bambulina, con botón `🖨️ Ligar` en 1 toque.
