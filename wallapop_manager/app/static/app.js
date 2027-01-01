@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.11.0";
+const CLIENT_VERSION = "2.12.0";
 
 const state = {
   profiles: [],
@@ -2842,14 +2842,25 @@ async function renderBusinessTab(tab) {
         .join(" · ");
       const numMatch = String(tx.price || "").replace(",", ".").match(/[\d.]+/);
       const numPrice = numMatch ? Number(numMatch[0]) : 0;
+      const shipActions = !isDone
+        ? `<div class="sched-actions" style="flex-wrap:wrap;">
+             ${tx.tracking_url ? `<a class="btn btn-primary" style="text-decoration:none;" href="${escapeHtml(tx.tracking_url)}" target="_blank" rel="noopener">🏷️ Etiqueta / Envío ↗</a>` : ""}
+             <a class="btn btn-secondary" style="text-decoration:none;" href="https://www.inpost.es/encontrar-un-punto-inpost" target="_blank" rel="noopener">📍 InPost cercano ↗</a>
+             <button type="button" class="btn btn-secondary" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-buyer="${escapeHtml(tx.buyer || "")}" data-tx-price="${numPrice}" data-tx-done="0">+ Pedido 3D</button>
+           </div>`
+        : `<button type="button" class="btn btn-secondary btn-compact" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-buyer="${escapeHtml(tx.buyer || "")}" data-tx-price="${numPrice}" data-tx-done="1">+ Pasar al Dashboard</button>`;
       return `
         <div class="biz-card">
           <div class="biz-card-top">
             <span class="biz-card-title">${escapeHtml(tx.title || "Venta")}</span>
             <strong class="accent-txt">${escapeHtml(tx.price || "")}</strong>
           </div>
-          <div class="biz-card-sub">${escapeHtml(tx.detail || "")}${details ? `<br/>${escapeHtml(details)}` : ""}</div>
-          <button type="button" class="btn btn-secondary btn-compact" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-price="${numPrice}" data-tx-done="${isDone ? "1" : "0"}">+ Pasar al Dashboard</button>
+          <div class="biz-card-sub">
+            ${tx.buyer ? `<strong>👤 ${escapeHtml(tx.buyer)}</strong> · ` : ""}${escapeHtml(tx.detail || "")}${tx.counter ? ` · <span style="color:#ffad5c;font-weight:700;">${escapeHtml(tx.counter)}</span>` : ""}
+            ${tx.shipping_code ? `<br/>📦 Código envío: <strong>${escapeHtml(tx.shipping_code)}</strong>` : ""}
+            ${details ? `<br/>${escapeHtml(details)}` : ""}
+          </div>
+          ${shipActions}
         </div>`;
     };
     body.innerHTML =
@@ -2863,6 +2874,7 @@ async function renderBusinessTab(tab) {
         closeModal("business-modal");
         openOrderModal(null);
         $("#ord-title").value = btn.dataset.txTitle;
+        $("#ord-client").value = btn.dataset.txBuyer || "";
         $("#ord-price").value = Number(btn.dataset.txPrice || 0);
         $("#ord-status").value = isDone ? "delivered" : "in_progress";
         $("#ord-paid").checked = isDone;

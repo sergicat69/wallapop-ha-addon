@@ -2432,6 +2432,7 @@ async def _background_watcher() -> None:
     last_chat_poll = 0.0
     last_metrics_warm = 0.0
     last_uptime_check = 0.0
+    last_sales_check = 0.0
     while True:
         await anyio.to_thread.run_sync(_check_scheduled_jobs_sync)
         await anyio.to_thread.run_sync(_check_ig_scheduled_jobs_sync)
@@ -2441,6 +2442,9 @@ async def _background_watcher() -> None:
             await anyio.to_thread.run_sync(_check_uptime_alerts_sync)
             await anyio.to_thread.run_sync(_check_bambu_alerts_sync)
             last_uptime_check = time.time()
+        if time.time() - last_sales_check >= 180:
+            await anyio.to_thread.run_sync(_check_sales_shipping_sync)
+            last_sales_check = time.time()
         if time.time() - last_metrics_warm >= 900:
             await anyio.to_thread.run_sync(_prewarm_items_metrics_sync)
             last_metrics_warm = time.time()
@@ -2560,7 +2564,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.11.0",
+            "version": "2.12.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4462,15 +4466,206 @@ async def api_item_photo_nano_banana(request: Request) -> JSONResponse:
     return JSONResponse(payload, status_code=status)
 
 
+SALES_TRACKING_PATH = DATA_DIR / "sales_tracking_state.json"
+
+
+def _parse_rich_sdui_sales(raw_data: Any, profile_id: str = "primary", profile_name: str = "Principal") -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw_data, dict):
+        return out
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, list):
+            for el in node:
+                _walk(el)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("type") == "action_card" and isinstance(node.get("data"), dict):
+            d = node["data"]
+            tx_id = str(node.get("id") or "")
+            status_txt = str(((d.get("title") or {}).get("data") or {}).get("content") or "").strip()
+            item_title = str(((d.get("item_title") or {}).get("data") or {}).get("content") or "").strip()
+            item_price = str(((d.get("item_price") or {}).get("data") or {}).get("content") or "").strip()
+            counter_txt = str((((d.get("counter") or {}).get("label") or {}).get("data") or {}).get("content") or "").strip()
+            img_url = str(((d.get("avatar") or {}).get("data") or {}).get("main_image_url") or "").strip()
+
+            buyer = ""
+            shipping_code = ""
+            details_list: list[dict[str, str]] = []
+            for det in (d.get("details") or []):
+                if not isinstance(det, dict):
+                    continue
+                dd = det.get("data") or {}
+                if det.get("type") == "action_card_contact_detail":
+                    buyer = str(((dd.get("label") or {}).get("data") or {}).get("content") or "").strip()
+                else:
+                    dt = str(((dd.get("title") or {}).get("data") or {}).get("content") or "").strip()
+                    ds = str(((dd.get("description") or {}).get("data") or {}).get("content") or "").strip()
+                    if dt or ds:
+                        details_list.append({"title": dt, "description": ds})
+                        if "código" in dt.lower() or "codigo" in dt.lower():
+                            shipping_code = ds
+
+            tracking_url = ""
+            request_id = ""
+            delivery_status = ""
+            tx_status = ""
+            ev_click = ((node.get("events") or {}).get("on_click") or {})
+            if isinstance(ev_click, dict):
+                raw_url = str((ev_click.get("data") or {}).get("url") or "").strip()
+                if raw_url:
+                    tracking_url = raw_url.replace("https://wallapop.com/", "https://es.wallapop.com/")
+                params = ((((ev_click.get("callbacks") or {}).get("on_success") or {}).get("data") or {}).get("parameters") or {})
+                request_id = str(params.get("requestId") or "").strip()
+                delivery_status = str(params.get("deliveryStatus") or "").strip()
+                tx_status = str(params.get("transactionStatus") or "").strip()
+
+            if not tracking_url:
+                for btn in (d.get("buttons") or []):
+                    b_ev = ((btn.get("events") or {}).get("on_click") or {})
+                    raw_url = str((b_ev.get("data") or {}).get("url") or "").strip()
+                    if raw_url:
+                        tracking_url = raw_url.replace("https://wallapop.com/", "https://es.wallapop.com/")
+                        params = ((((b_ev.get("callbacks") or {}).get("on_success") or {}).get("data") or {}).get("parameters") or {})
+                        request_id = request_id or str(params.get("requestId") or "").strip()
+                        delivery_status = delivery_status or str(params.get("deliveryStatus") or "").strip()
+                        tx_status = tx_status or str(params.get("transactionStatus") or "").strip()
+                        break
+
+            out.append(
+                {
+                    "id": tx_id or request_id,
+                    "request_id": request_id,
+                    "title": item_title or status_txt or "Venta",
+                    "price": item_price,
+                    "detail": status_txt,
+                    "counter": counter_txt,
+                    "buyer": buyer,
+                    "shipping_code": shipping_code,
+                    "image_url": img_url,
+                    "tracking_url": tracking_url,
+                    "delivery_status": delivery_status,
+                    "transaction_status": tx_status,
+                    "details": details_list,
+                    "profile_id": profile_id,
+                    "profile_name": profile_name,
+                }
+            )
+            return
+        for v in node.values():
+            _walk(v)
+
+    _walk(raw_data)
+    if not out:
+        for t in parse_sdui_transactions(raw_data):
+            out.append({**t, "profile_id": profile_id, "profile_name": profile_name})
+    return out
+
+
+def _auto_mark_order_delivered_sync(sale_title: str, buyer_name: str = "") -> bool:
+    norm_sale = re.sub(r"\s+", " ", str(sale_title or "").strip().lower())
+    norm_buyer = re.sub(r"\s+", " ", str(buyer_name or "").strip().lower())
+    if not norm_sale:
+        return False
+    data = _load_orders_3d()
+    changed = False
+    now_ms = int(time.time() * 1000)
+    for o in data.get("orders") or []:
+        if o.get("status") in ("delivered", "cancelled"):
+            continue
+        ot = re.sub(r"\s+", " ", str(o.get("title") or "").strip().lower())
+        oc = re.sub(r"\s+", " ", str(o.get("client") or "").strip().lower())
+        title_match = ot and (ot in norm_sale or norm_sale in ot)
+        buyer_match = not norm_buyer or not oc or (oc in norm_buyer or norm_buyer in oc)
+        if title_match and buyer_match:
+            o["status"] = "delivered"
+            o["paid"] = True
+            o["updated_at"] = now_ms
+            changed = True
+            break
+    if changed:
+        _save_orders_3d(data)
+    return changed
+
+
+def _check_sales_shipping_sync() -> None:
+    try:
+        prev: dict[str, Any] = {}
+        if SALES_TRACKING_PATH.exists():
+            prev = json.loads(SALES_TRACKING_PATH.read_text(encoding="utf-8"))
+        seeded = bool(prev.get("seeded", False))
+        known: dict[str, Any] = dict(prev.get("sales") or {})
+        curr: dict[str, Any] = dict(known)
+
+        for prof in _active_profiles():
+            pid = prof["id"]
+            pname = prof.get("name") or pid
+            try:
+                client = _get_client(pid)
+                r_on = client.selling("ongoing")
+                r_co = client.selling("completed")
+            except Exception:
+                continue
+
+            ongoing = _parse_rich_sdui_sales(r_on.data, pid, pname) if r_on.ok else []
+            completed = _parse_rich_sdui_sales(r_co.data, pid, pname) if r_co.ok else []
+
+            for s in ongoing:
+                sid = str(s.get("id") or s.get("title") or "")
+                if not sid:
+                    continue
+                sig = f"ongoing|{s.get('delivery_status') or ''}|{s.get('detail') or ''}"
+                old = known.get(sid)
+                curr[sid] = {"sig": sig, "done": False}
+                if seeded and (not old or old.get("sig") != sig):
+                    _notify_all_sync(
+                        f"📦 Venta en curso · {s.get('title')}",
+                        f"{s.get('detail') or 'Actualización de envío'}" + (f" · Comprador: {s['buyer']}" if s.get("buyer") else ""),
+                    )
+
+            for s in completed[:25]:
+                sid = str(s.get("id") or s.get("title") or "")
+                if not sid:
+                    continue
+                old = known.get(sid)
+                curr[sid] = {"sig": "completed", "done": True}
+                if seeded and old and not old.get("done"):
+                    marked = _auto_mark_order_delivered_sync(str(s.get("title") or ""), str(s.get("buyer") or ""))
+                    _notify_all_sync(
+                        f"✅ ¡Venta entregada! · {s.get('title')}",
+                        f"Envío completado ({s.get('price') or ''})" + (" · Pedido 3D marcado como Entregado ✓" if marked else ""),
+                        is_sale=True,
+                    )
+
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        SALES_TRACKING_PATH.write_text(
+            json.dumps({"seeded": True, "sales": dict(list(curr.items())[-120:])}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
 async def api_sales(request: Request) -> JSONResponse:
     def _run():
         try:
-            client = _get_client()
-            r_on = client.selling("ongoing")
-            r_co = client.selling("completed")
-            ongoing = parse_sdui_transactions(r_on.data) if r_on.ok else []
-            completed = parse_sdui_transactions(r_co.data) if r_co.ok else []
-            return {"ok": True, "ongoing": ongoing, "completed": completed}, 200
+            ongoing_all: list[dict[str, Any]] = []
+            completed_all: list[dict[str, Any]] = []
+            for prof in _active_profiles():
+                pid = prof["id"]
+                pname = prof.get("name") or pid
+                try:
+                    client = _get_client(pid)
+                    r_on = client.selling("ongoing")
+                    r_co = client.selling("completed")
+                    if r_on.ok:
+                        ongoing_all.extend(_parse_rich_sdui_sales(r_on.data, pid, pname))
+                    if r_co.ok:
+                        completed_all.extend(_parse_rich_sdui_sales(r_co.data, pid, pname))
+                except Exception:
+                    continue
+            return {"ok": True, "ongoing": ongoing_all, "completed": completed_all}, 200
         except SessionError as exc:
             return {"ok": False, "error": str(exc)}, 401
         except Exception as exc:

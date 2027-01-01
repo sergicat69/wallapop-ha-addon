@@ -1,5 +1,9 @@
 # Historial de cambios
 
+## 2.12.0
+- **📦 Seguimiento automático de ventas y entregas:** la app vigila tus ventas en curso cada 3 minutos en todos tus perfiles, te avisa por push cuando cambia el estado del envío y **marca automáticamente el Pedido 3D como `Entregado` y `Cobrado`** cuando el paquete se entrega.
+- **🏷️ Acceso directo a Etiqueta / Envío e InPost en `💼 Negocio → 📦 Ventas`:** muestra el código de envío, comprador, días restantes y botones para abrir directamente la etiqueta/seguimiento de Wallapop o buscar tu **InPost** más cercano.
+
 ## 2.11.0
 - **🔗 Ver anuncio publicado en 1 toque:** botón directo `🔗 Ver publicado` en cada tarjeta de *Anuncios* y dentro del editor para abrir el anuncio real en Wallapop.
 - **👥 Múltiples perfiles de Wallapop + publicación automática en todos:** añade varios perfiles en *Ajustes*, publica/programa automáticamente en todos los activos a la vez y gestiona **todos los chats de todos los perfiles juntos** en la misma bandeja.
