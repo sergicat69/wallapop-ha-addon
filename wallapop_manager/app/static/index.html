@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="FabricadoEn3D" />
-  <link rel="manifest" href="./manifest.json?v=2.12.0" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.12.0" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.12.0" />
+  <link rel="manifest" href="./manifest.json?v=2.13.0" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.13.0" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.13.0" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.12.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.13.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.12.0</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.13.0</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -84,6 +84,7 @@
         </div>
 
         <div id="dash-bambu-card" class="card bambu-card hidden"></div>
+        <div id="dash-sales-card" class="card dash-sales-card hidden"></div>
         <div id="dash-uptime-card" class="card uptime-card hidden"></div>
         <div id="dash-ha-health-card" class="card ha-health-card hidden"></div>
 
@@ -92,6 +93,7 @@
             <option value="all">📅 Todos los meses</option>
           </select>
           <button id="btn-open-business" type="button" class="btn btn-secondary btn-compact">💼 Negocio</button>
+          <button id="btn-open-reviews" type="button" class="btn btn-secondary btn-compact">⭐ Opiniones</button>
           <button id="btn-toggle-chart" type="button" class="btn btn-secondary btn-compact">📊 Gráfica</button>
           <button id="btn-export-csv" type="button" class="btn btn-secondary btn-compact">📤 CSV</button>
         </div>
@@ -1087,6 +1089,35 @@
     </div>
   </div>
 
+  <!-- SALE LABEL & SHIPPING MODAL -->
+  <div id="sale-label-modal" class="modal hidden">
+    <div class="modal-header">
+      <button id="sale-label-back" class="icon-btn">←</button>
+      <div class="modal-title-wrap">
+        <div id="slabel-title" class="modal-title">🏷️ Envío y Etiqueta</div>
+        <div id="slabel-subtitle" class="modal-subtitle">Wallapop Envíos</div>
+      </div>
+    </div>
+    <div class="modal-body form-stack">
+      <div id="slabel-info" class="log-row"></div>
+      <div id="slabel-qr-wrap" class="hidden form-stack" style="align-items:center;">
+        <img id="slabel-qr-img" src="" alt="Código QR etiqueta envío" style="max-width:280px;width:100%;border-radius:14px;background:#fff;padding:12px;border:1px solid var(--border);" />
+        <div class="muted small">Enseña este QR directamente en tu punto InPost / Correos.</div>
+      </div>
+      <div class="row-2">
+        <a id="slabel-wp-link" class="btn btn-primary" style="text-align:center;text-decoration:none;" target="_blank" rel="noopener">📦 Abrir envío en Wallapop ↗</a>
+        <a id="slabel-inpost-link" class="btn btn-secondary" style="text-align:center;text-decoration:none;" target="_blank" rel="noopener">📍 Puntos InPost ↗</a>
+      </div>
+      <div class="ai-box">
+        <div class="muted small"><strong>📌 Guardar QR de etiqueta en la app:</strong> si Wallapop te abre la imagen PNG del QR, copia su enlace y pégalo aquí para verlo siempre dentro de esta app.</div>
+        <div style="display:flex;gap:8px;">
+          <input id="slabel-url-input" type="text" placeholder="https://wallapop-delivery-labels.wallapop.com/....png" />
+          <button id="btn-slabel-save" type="button" class="btn btn-primary btn-compact">Guardar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- GOOGLE CALENDAR DELIVERY MODAL -->
   <div id="calendar-modal" class="modal hidden">
     <div class="modal-header">
@@ -1143,6 +1174,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.12.0"></script>
+  <script src="./static/app.js?v=2.13.0"></script>
 </body>
 </html>

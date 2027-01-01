@@ -1025,3 +1025,31 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
   gap: 8px;
   font-size: 12px;
 }
+.dash-sales-card {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid rgba(255, 140, 36, 0.45);
+  background: linear-gradient(135deg, rgba(255, 140, 36, 0.08), var(--surface));
+}
+.sale-dash-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+.sale-dash-top {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.sale-dash-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--surface-2);
+  flex-shrink: 0;
+}

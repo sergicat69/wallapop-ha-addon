@@ -2564,7 +2564,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.12.0",
+            "version": "2.13.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4467,6 +4467,59 @@ async def api_item_photo_nano_banana(request: Request) -> JSONResponse:
 
 
 SALES_TRACKING_PATH = DATA_DIR / "sales_tracking_state.json"
+SALE_LABELS_PATH = DATA_DIR / "sale_labels.json"
+
+
+def _load_sale_labels() -> dict[str, str]:
+    try:
+        if SALE_LABELS_PATH.exists():
+            d = json.loads(SALE_LABELS_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def _save_sale_label(req_id: str, label_url: str) -> None:
+    if not req_id:
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    d = _load_sale_labels()
+    if label_url:
+        d[req_id] = label_url
+    else:
+        d.pop(req_id, None)
+    SALE_LABELS_PATH.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _discover_wallapop_label_url_sync(profile_id: str, request_id: str) -> str:
+    saved = _load_sale_labels().get(request_id, "")
+    if saved:
+        return saved
+    if not request_id:
+        return ""
+    try:
+        client = _get_client(profile_id)
+        for path in (
+            f"/delivery/tracking/{request_id}",
+            f"/sdui/delivery/tracking/{request_id}",
+            f"/transactions/{request_id}",
+        ):
+            try:
+                r = client._authed("GET", path)
+                if r.ok and r.data:
+                    txt = json.dumps(r.data)
+                    m = re.search(r"https://wallapop-delivery-labels\.wallapop\.com/[A-Za-z0-9_.-]+\.(?:png|pdf|jpg)", txt)
+                    if m:
+                        url = m.group(0)
+                        _save_sale_label(request_id, url)
+                        return url
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
 
 
 def _parse_rich_sdui_sales(raw_data: Any, profile_id: str = "primary", profile_name: str = "Principal") -> list[dict[str, Any]]:
@@ -4650,6 +4703,7 @@ def _check_sales_shipping_sync() -> None:
 async def api_sales(request: Request) -> JSONResponse:
     def _run():
         try:
+            labels = _load_sale_labels()
             ongoing_all: list[dict[str, Any]] = []
             completed_all: list[dict[str, Any]] = []
             for prof in _active_profiles():
@@ -4660,7 +4714,11 @@ async def api_sales(request: Request) -> JSONResponse:
                     r_on = client.selling("ongoing")
                     r_co = client.selling("completed")
                     if r_on.ok:
-                        ongoing_all.extend(_parse_rich_sdui_sales(r_on.data, pid, pname))
+                        for s in _parse_rich_sdui_sales(r_on.data, pid, pname):
+                            rid = str(s.get("request_id") or s.get("id") or "")
+                            if rid and labels.get(rid):
+                                s["label_url"] = labels[rid]
+                            ongoing_all.append(s)
                     if r_co.ok:
                         completed_all.extend(_parse_rich_sdui_sales(r_co.data, pid, pname))
                 except Exception:
@@ -4673,6 +4731,21 @@ async def api_sales(request: Request) -> JSONResponse:
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
+
+
+async def api_sale_label_get(request: Request) -> JSONResponse:
+    req_id = str(request.path_params["request_id"]).strip()
+    pid = str(request.query_params.get("profile_id") or "primary").strip()
+    url = await anyio.to_thread.run_sync(_discover_wallapop_label_url_sync, pid, req_id)
+    return JSONResponse({"ok": True, "request_id": req_id, "label_url": url})
+
+
+async def api_sale_label_save(request: Request) -> JSONResponse:
+    req_id = str(request.path_params["request_id"]).strip()
+    body = await request.json()
+    label_url = str(body.get("label_url") or "").strip()
+    await anyio.to_thread.run_sync(_save_sale_label, req_id, label_url)
+    return JSONResponse({"ok": True, "request_id": req_id, "label_url": label_url})
 
 
 async def api_market_price(request: Request) -> JSONResponse:
@@ -5790,6 +5863,8 @@ routes = [
     Route("/api/items/{item_id}/republish", api_republish_item, methods=["POST"]),
     Route("/api/items/{item_id}/drop-price", api_drop_price, methods=["POST"]),
     Route("/api/sales", api_sales),
+    Route("/api/sales/{request_id}/label", api_sale_label_get),
+    Route("/api/sales/{request_id}/label", api_sale_label_save, methods=["POST"]),
     Route("/api/market-price", api_market_price),
     Route("/api/reputation", api_reputation),
     Route("/api/categories", api_categories),

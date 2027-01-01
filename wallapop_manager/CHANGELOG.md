@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2.13.0
+- **📦 Ventas pendientes de envío debajo de Bambulina A1 (en Pedidos 3D):** muestra automáticamente todas las ventas en curso con su estado, comprador, días restantes y código de envío, y desaparecen solas al entregarse.
+- **🏷️ Modal de Etiqueta y Envío dentro de la propia app:** al pulsar `🏷️ Etiqueta` se abre dentro de la app con el estado, código de envío, enlace de Wallapop y visor de QR integrado (con autodetección y opción de guardar la URL del PNG de la etiqueta).
+- **📍 Fix enlace InPost:** corregido el enlace 404 usando el mapa oficial de entrega de Wallapop (`es.wallapop.com/app/chat/map/delivery?method=dropoff&mode=info&requestId=...`).
+- **⭐ Botón directo `⭐ Opiniones` en el Dashboard:** acceso en 1 toque a todas las valoraciones y reseñas que te han dejado los compradores.
+
 ## 2.12.0
 - **📦 Seguimiento automático de ventas y entregas:** la app vigila tus ventas en curso cada 3 minutos en todos tus perfiles, te avisa por push cuando cambia el estado del envío y **marca automáticamente el Pedido 3D como `Entregado` y `Cobrado`** cuando el paquete se entrega.
 - **🏷️ Acceso directo a Etiqueta / Envío e InPost en `💼 Negocio → 📦 Ventas`:** muestra el código de envío, comprador, días restantes y botones para abrir directamente la etiqueta/seguimiento de Wallapop o buscar tu **InPost** más cercano.

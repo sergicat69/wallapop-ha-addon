@@ -1,8 +1,9 @@
-const CLIENT_VERSION = "2.12.0";
+const CLIENT_VERSION = "2.13.0";
 
 const state = {
   profiles: [],
   bambuData: null,
+  salesOngoing: [],
   orders3d: [],
   expenses: [],
   rates3d: { filament_eur_kg: 11, electricity_eur_h: 0.06, wear_eur_h: 0.15, labor_eur_h: 10, packaging_eur: 0.5 },
@@ -125,7 +126,7 @@ function fmtEur(v) {
 }
 
 // --- Modals & Android Back Navigation ---
-const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "bambu-studio-modal", "bambu-link-modal", "calendar-modal", "changelog-modal"];
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "bambu-studio-modal", "bambu-link-modal", "sale-label-modal", "calendar-modal", "changelog-modal"];
 
 function openModal(id) {
   const el = $(`#${id}`);
@@ -166,7 +167,7 @@ function switchTab(name, fromPop = false) {
   if (!fromPop && name !== "dashboard" && prev === "dashboard") {
     try { history.pushState({ tab: name }, ""); } catch (_) {}
   }
-  if (name === "dashboard") { loadOrders3D(); loadBambu(); loadUptime(); loadHaHealth(); }
+  if (name === "dashboard") { loadOrders3D(); loadBambu(); loadDashSales(); loadUptime(); loadHaHealth(); }
   if (name === "chats" && state.loggedIn && !state.conversations.length) loadInbox();
   if (name === "items" && state.loggedIn && !state.items.length) loadItems();
   if (name === "publish" && state.loggedIn) {
@@ -2052,7 +2053,7 @@ async function refreshAll(silent = false) {
   try {
     const ok = await loadStatus();
     const active = state.currentTab;
-    if (active === "dashboard") { await loadOrders3D(); loadBambu(); loadUptime(); loadHaHealth(); }
+    if (active === "dashboard") { await loadOrders3D(); loadBambu(); loadDashSales(); loadUptime(); loadHaHealth(); }
     if (ok) {
       if (active === "chats") await loadInbox();
       else loadInbox();
@@ -2842,10 +2843,13 @@ async function renderBusinessTab(tab) {
         .join(" · ");
       const numMatch = String(tx.price || "").replace(",", ".").match(/[\d.]+/);
       const numPrice = numMatch ? Number(numMatch[0]) : 0;
+      const inpostUrl = tx.request_id
+        ? `https://es.wallapop.com/app/chat/map/delivery?method=dropoff&mode=info&requestId=${encodeURIComponent(tx.request_id)}`
+        : "https://www.inpost.es/";
       const shipActions = !isDone
         ? `<div class="sched-actions" style="flex-wrap:wrap;">
-             ${tx.tracking_url ? `<a class="btn btn-primary" style="text-decoration:none;" href="${escapeHtml(tx.tracking_url)}" target="_blank" rel="noopener">🏷️ Etiqueta / Envío ↗</a>` : ""}
-             <a class="btn btn-secondary" style="text-decoration:none;" href="https://www.inpost.es/encontrar-un-punto-inpost" target="_blank" rel="noopener">📍 InPost cercano ↗</a>
+             <button type="button" class="btn btn-primary" data-tx-label="${escapeHtml(tx.request_id || tx.id || "")}">🏷️ Etiqueta</button>
+             <a class="btn btn-secondary" style="text-decoration:none;" href="${escapeHtml(inpostUrl)}" target="_blank" rel="noopener">📍 InPost cercano ↗</a>
              <button type="button" class="btn btn-secondary" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-buyer="${escapeHtml(tx.buyer || "")}" data-tx-price="${numPrice}" data-tx-done="0">+ Pedido 3D</button>
            </div>`
         : `<button type="button" class="btn btn-secondary btn-compact" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-buyer="${escapeHtml(tx.buyer || "")}" data-tx-price="${numPrice}" data-tx-done="1">+ Pasar al Dashboard</button>`;
@@ -2868,6 +2872,13 @@ async function renderBusinessTab(tab) {
       (ongoing.length ? ongoing.map((t) => renderTx(t, false)).join("") : `<div class="muted small">Sin ventas en curso.</div>`) +
       `<h4 style="margin:12px 0 0;">✅ Completadas (${completed.length})</h4>` +
       (completed.length ? completed.slice(0, 15).map((t) => renderTx(t, true)).join("") : `<div class="muted small">Sin ventas completadas todavía.</div>`);
+    $$("[data-tx-label]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const rid = btn.dataset.txLabel;
+        const tx = ongoing.find((x) => String(x.request_id || x.id) === String(rid));
+        if (tx) openSaleLabelModal(tx);
+      })
+    );
     $$("[data-tx-title]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const isDone = btn.dataset.txDone === "1";
@@ -3350,6 +3361,10 @@ $("#btn-ig-share").addEventListener("click", async () => {
 $("#btn-open-business").addEventListener("click", () => {
   openModal("business-modal");
   renderBusinessTab(activeBizTab);
+});
+$("#btn-open-reviews")?.addEventListener("click", () => {
+  openModal("business-modal");
+  renderBusinessTab("reputation");
 });
 $("#business-back").addEventListener("click", () => closeModal("business-modal"));
 $$("#biz-tabs .pill").forEach((p) =>
@@ -4194,6 +4209,138 @@ $("#btn-blink-unlink")?.addEventListener("click", async () => {
   loadBambu();
 });
 
+let activeSaleTx = null;
+
+function inpostUrlForSale(tx) {
+  const rid = tx?.request_id || tx?.id || "";
+  return rid
+    ? `https://es.wallapop.com/app/chat/map/delivery?method=dropoff&mode=info&requestId=${encodeURIComponent(rid)}`
+    : "https://www.inpost.es/";
+}
+
+async function openSaleLabelModal(tx) {
+  activeSaleTx = tx;
+  const rid = tx.request_id || tx.id || "";
+  $("#slabel-title").textContent = `🏷️ ${tx.title || "Envío Wallapop"}`;
+  $("#slabel-subtitle").textContent = `${tx.price || ""}${tx.buyer ? ` · Comprador: ${tx.buyer}` : ""}`;
+  $("#slabel-info").innerHTML = `
+    <div><strong>Estado:</strong> ${escapeHtml(tx.detail || "En curso")} ${tx.counter ? `<span style="color:#ffad5c;font-weight:700;">(${escapeHtml(tx.counter)})</span>` : ""}</div>
+    ${tx.shipping_code ? `<div><strong>Código de envío:</strong> <code>${escapeHtml(tx.shipping_code)}</code></div>` : ""}
+  `;
+  const wpLink = $("#slabel-wp-link");
+  wpLink.href = tx.tracking_url || "https://es.wallapop.com/app/sales";
+  $("#slabel-inpost-link").href = inpostUrlForSale(tx);
+
+  const showQr = (url) => {
+    const wrap = $("#slabel-qr-wrap");
+    if (url) {
+      $("#slabel-qr-img").src = url;
+      $("#slabel-url-input").value = url;
+      wrap.classList.remove("hidden");
+    } else {
+      $("#slabel-url-input").value = "";
+      wrap.classList.add("hidden");
+    }
+  };
+  showQr(tx.label_url || "");
+  openModal("sale-label-modal");
+
+  if (!tx.label_url && rid) {
+    try {
+      const res = await api(`sales/${encodeURIComponent(rid)}/label?profile_id=${encodeURIComponent(tx.profile_id || "primary")}`);
+      if (res.ok && res.label_url) {
+        tx.label_url = res.label_url;
+        showQr(res.label_url);
+      }
+    } catch (_) {}
+  }
+}
+
+$("#sale-label-back")?.addEventListener("click", () => closeModal("sale-label-modal"));
+$("#btn-slabel-save")?.addEventListener("click", async () => {
+  if (!activeSaleTx) return;
+  const rid = activeSaleTx.request_id || activeSaleTx.id || "";
+  const url = $("#slabel-url-input").value.trim();
+  const res = await api(`sales/${encodeURIComponent(rid)}/label`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label_url: url }),
+  });
+  if (res.ok) {
+    activeSaleTx.label_url = url;
+    if (url) {
+      $("#slabel-qr-img").src = url;
+      $("#slabel-qr-wrap").classList.remove("hidden");
+      showToast("QR de etiqueta guardado en la app ✓");
+    } else {
+      $("#slabel-qr-wrap").classList.add("hidden");
+      showToast("Etiqueta quitada");
+    }
+  }
+});
+
+async function loadDashSales() {
+  const card = $("#dash-sales-card");
+  if (!card) return;
+  try {
+    const data = await api("sales");
+    const ongoing = (data.ok && data.ongoing) || [];
+    state.salesOngoing = ongoing;
+    if (!ongoing.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    const rows = ongoing.map((tx, idx) => {
+      const inpostUrl = inpostUrlForSale(tx);
+      const numMatch = String(tx.price || "").replace(",", ".").match(/[\d.]+/);
+      const numPrice = numMatch ? Number(numMatch[0]) : 0;
+      return `
+        <div class="sale-dash-row">
+          <div class="sale-dash-top">
+            ${tx.image_url ? `<img class="sale-dash-thumb" src="${escapeHtml(tx.image_url)}" alt="" />` : ""}
+            <div style="flex:1;min-width:0;">
+              <div class="biz-card-top">
+                <span class="biz-card-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(tx.title || "Venta")}</span>
+                <strong class="accent-txt">${escapeHtml(tx.price || "")}</strong>
+              </div>
+              <div class="muted small">
+                ${tx.buyer ? `👤 ${escapeHtml(tx.buyer)} · ` : ""}${escapeHtml(tx.detail || "En curso")}${tx.counter ? ` · <span style="color:#ffad5c;font-weight:700;">${escapeHtml(tx.counter)}</span>` : ""}
+              </div>
+              ${tx.shipping_code ? `<div class="muted small">📦 Código: <strong>${escapeHtml(tx.shipping_code)}</strong></div>` : ""}
+            </div>
+          </div>
+          <div class="sched-actions" style="flex-wrap:wrap;margin-top:2px;">
+            <button type="button" class="btn btn-primary" data-dsale-label="${idx}">🏷️ Etiqueta</button>
+            <a class="btn btn-secondary" style="text-decoration:none;" href="${escapeHtml(inpostUrl)}" target="_blank" rel="noopener">📍 InPost ↗</a>
+            <button type="button" class="btn btn-secondary" data-dsale-ord="${idx}" data-dsale-price="${numPrice}">+ Pedido 3D</button>
+          </div>
+        </div>`;
+    }).join("");
+    card.innerHTML = `
+      <div class="bambu-head" style="margin-bottom:8px;">
+        <div class="bambu-title">📦 Ventas pendientes de entrega (${ongoing.length})</div>
+      </div>
+      <div class="form-stack" style="gap:8px;">${rows}</div>
+    `;
+    card.querySelectorAll("[data-dsale-label]").forEach((btn) =>
+      btn.addEventListener("click", () => openSaleLabelModal(ongoing[Number(btn.dataset.dsaleLabel)]))
+    );
+    card.querySelectorAll("[data-dsale-ord]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const tx = ongoing[Number(btn.dataset.dsaleOrd)];
+        openOrderModal(null);
+        $("#ord-title").value = tx.title || "Venta Wallapop";
+        $("#ord-client").value = tx.buyer || "";
+        $("#ord-price").value = Number(btn.dataset.dsalePrice || 0);
+        $("#ord-status").value = "in_progress";
+        $("#ord-paid").checked = false;
+        updateOrderLiveCalc();
+      })
+    );
+  } catch (_) {}
+}
+
 // --- Boot ---
 async function bootApp() {
   try { history.replaceState({ base: true }, ""); } catch (_) {}
@@ -4208,6 +4355,7 @@ async function bootApp() {
   loadProfiles();
   loadOrders3D();
   loadBambu();
+  loadDashSales();
   loadUptime();
   loadHaHealth();
   const ok = await loadStatus();
