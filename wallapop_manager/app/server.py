@@ -2886,7 +2886,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.18.1",
+            "version": "2.18.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2931,6 +2931,7 @@ async def api_settings_get(request: Request) -> JSONResponse:
             "pack_3_pct": int(st_all.get("pack_3_pct") if st_all.get("pack_3_pct") is not None else 15),
             "cold_followup_enabled": bool(st_all.get("cold_followup_enabled", False)),
             "cold_followup_hours": int(st_all.get("cold_followup_hours") or 24),
+            "auto_review_msg_enabled": bool(st_all.get("auto_review_msg_enabled", True)),
             "seller_rules": _seller_rules(),
             "weekly_summary_enabled": _weekly_summary_enabled(),
             "auto_reply_logs": (st.get("logs") or [])[:15],
@@ -2981,6 +2982,8 @@ async def api_settings_save(request: Request) -> JSONResponse:
         updates["cold_followup_enabled"] = bool(body["cold_followup_enabled"])
     if "cold_followup_hours" in body:
         updates["cold_followup_hours"] = max(12, min(72, int(body["cold_followup_hours"] or 24)))
+    if "auto_review_msg_enabled" in body:
+        updates["auto_review_msg_enabled"] = bool(body["auto_review_msg_enabled"])
     if "ai_budget_eur" in body:
         try:
             u = _load_ai_usage()
@@ -5246,6 +5249,39 @@ def _auto_create_order_for_sale_sync(sale: dict[str, Any]) -> bool:
     return True
 
 
+def _send_delivered_review_msg_sync(client: Any, sale_title: str, buyer_name: str) -> bool:
+    if not _load_settings().get("auto_review_msg_enabled", True):
+        return False
+    norm_sale = re.sub(r"\s+", " ", str(sale_title or "").strip().lower())
+    norm_buyer = re.sub(r"\s+", " ", str(buyer_name or "").strip().lower())
+    if not norm_sale:
+        return False
+    try:
+        resp = client.inbox()
+        if not resp.ok or not isinstance(resp.data, dict):
+            return False
+        for c in resp.data.get("conversations", [])[:40]:
+            conv_id = str(c.get("hash") or "")
+            if not conv_id:
+                continue
+            it_title = re.sub(r"\s+", " ", str((c.get("item") or {}).get("title") or "").strip().lower())
+            b_name = re.sub(r"\s+", " ", str((c.get("with_user") or {}).get("name") or "").strip().lower())
+            title_ok = it_title and (it_title in norm_sale or norm_sale in it_title)
+            buyer_ok = not norm_buyer or not b_name or (b_name in norm_buyer or norm_buyer in b_name)
+            if title_ok and buyer_ok:
+                msg = (
+                    "¡Me alegro mucho de que ya tengas el pedido en tus manos! 😊 "
+                    "Cuando lo revises y confirmes, me ayudarías muchísimo dejándome una valoración. "
+                    "Por cierto, si vuelves a comprar o recomiendas a alguien, dime que eres tú y te aplico un 10% de descuento. "
+                    "¡Gracias por apoyarme! 🙌"
+                )
+                r = client.reply_to_conversation(conv_id, msg)
+                return bool(r.ok)
+    except Exception:
+        pass
+    return False
+
+
 def _check_sales_shipping_sync() -> None:
     try:
         prev: dict[str, Any] = {}
@@ -5295,9 +5331,12 @@ def _check_sales_shipping_sync() -> None:
                 curr[sid] = {"sig": "completed", "done": True}
                 if seeded and old and not old.get("done"):
                     marked = _auto_mark_order_delivered_sync(str(s.get("title") or ""), str(s.get("buyer") or ""))
+                    sent_rev = _send_delivered_review_msg_sync(client, str(s.get("title") or ""), str(s.get("buyer") or ""))
                     _notify_all_sync(
                         f"✅ ¡Venta entregada! · {s.get('title')}",
-                        f"Envío completado ({s.get('price') or ''})" + (" · Pedido 3D marcado como Entregado ✓" if marked else ""),
+                        f"Envío completado ({s.get('price') or ''})"
+                        + (" · Pedido 3D marcado como Entregado ✓" if marked else "")
+                        + (" · Mensaje reseña/10% enviado ✓" if sent_rev else ""),
                         is_sale=True,
                     )
 

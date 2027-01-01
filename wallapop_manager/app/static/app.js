@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.18.1";
+const CLIENT_VERSION = "2.18.2";
 
 const state = {
   profiles: [],
@@ -393,6 +393,7 @@ async function loadSettings() {
   $("#set-pack-2-pct").value = String(data.pack_2_pct ?? 10);
   $("#set-pack-3-pct").value = String(data.pack_3_pct ?? 15);
   $("#set-cold-followup").checked = Boolean(data.cold_followup_enabled);
+  $("#set-auto-review-msg").checked = data.auto_review_msg_enabled !== false;
   $("#set-weekly-summary").checked = data.weekly_summary_enabled !== false;
   $("#set-auto-republish").checked = Boolean(data.auto_republish_enabled);
   $("#set-republish-days").value = String(data.auto_republish_days || 20);
@@ -471,6 +472,7 @@ $("#btn-save-settings").addEventListener("click", async () => {
     pack_2_pct: Number($("#set-pack-2-pct").value || 10),
     pack_3_pct: Number($("#set-pack-3-pct").value || 15),
     cold_followup_enabled: $("#set-cold-followup").checked,
+    auto_review_msg_enabled: $("#set-auto-review-msg").checked,
     weekly_summary_enabled: $("#set-weekly-summary").checked,
     auto_republish_enabled: $("#set-auto-republish").checked,
     auto_republish_days: Number($("#set-republish-days").value || 20),

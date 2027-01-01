@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.18.2
+- **🎁 Mensaje automático al entregarse un pedido + botón rápido en chat:** cuando Wallapop confirma que el paquete ha sido entregado, envía automáticamente un mensaje agradeciendo el apoyo, pidiendo valoración y ofreciendo un **10% de descuento** en próxima compra o recomendación (configurable en Ajustes). Además, añade el botón rápido **`🎁 Entregado + 10%`** junto a `⭐ Pedir reseña` en el chat.
+
 ## 2.18.1
 - **⏳ Auto-crear Pedidos 3D para todas las ventas pendientes de entrega:** las ventas en curso que ya existían en Wallapop antes de la actualización también se añaden automáticamente en `⏳ En cola` al abrir o refrescar la app (sin duplicar ni re-crear si los borras).
 

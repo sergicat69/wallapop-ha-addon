@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SBFORMA" />
-  <link rel="manifest" href="./manifest.json?v=2.18.1" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.18.1" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.18.1" />
+  <link rel="manifest" href="./manifest.json?v=2.18.2" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.18.2" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.18.2" />
   <title>SBFORMA · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.18.1" />
+  <link rel="stylesheet" href="./static/style.css?v=2.18.2" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="SBFORMA" class="brand-icon" />
         <div>
-          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.18.1</button></div>
+          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.18.2</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -388,6 +388,10 @@
             <span>❄️ Seguimiento automático 24h en chats fríos (solo 1 vez si no compran)</span>
           </label>
           <label class="field checkbox-field inline-check">
+            <input id="set-auto-review-msg" type="checkbox" checked />
+            <span>🎁 Mensaje automático al entregarse un pedido (reseña + 10% dto.)</span>
+          </label>
+          <label class="field checkbox-field inline-check">
             <input id="set-weekly-summary" type="checkbox" checked />
             <span>📊 Resumen semanal automático (domingos 21:00)</span>
           </label>
@@ -617,6 +621,7 @@
       <button class="chip" data-text="¡Hola! Sí, sigue disponible 😊">Disponible</button>
       <button class="chip" data-text="¡Claro! Mi WhatsApp/teléfono es el 641112426 😊">📱 WhatsApp</button>
       <button class="chip" data-text="¡Muchas gracias por la compra! Si todo te ha llegado perfecto, te agradecería muchísimo una valoración de 5 estrellas ⭐ ¡Cualquier cosa aquí me tienes!">⭐ Pedir reseña</button>
+      <button class="chip" data-text="¡Me alegro mucho de que ya tengas el pedido en tus manos! 😊 Cuando lo revises y confirmes, me ayudarías muchísimo dejándome una valoración. Por cierto, si vuelves a comprar o recomiendas a alguien, dime que eres tú y te aplico un 10% de descuento. ¡Gracias por apoyarme! 🙌">🎁 Entregado + 10%</button>
     </div>
     <form id="reply-form" class="reply-bar">
       <input id="reply-input" type="text" placeholder="Escribe un mensaje..." autocomplete="off" required />
@@ -1251,6 +1256,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.18.1"></script>
+  <script src="./static/app.js?v=2.18.2"></script>
 </body>
 </html>
