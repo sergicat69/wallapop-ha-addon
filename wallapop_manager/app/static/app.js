@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.15.3";
+const CLIENT_VERSION = "2.16.0";
 
 const state = {
   profiles: [],

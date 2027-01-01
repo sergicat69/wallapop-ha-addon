@@ -2005,6 +2005,120 @@ def _bambu_ams_colors_summary_sync() -> str:
         return ""
 
 
+BAMBU_BUYER_QUEUE_PATH = DATA_DIR / "bambu_buyer_notify_queue.json"
+
+
+def _load_bambu_buyer_queue() -> list[dict[str, Any]]:
+    try:
+        if BAMBU_BUYER_QUEUE_PATH.exists():
+            d = json.loads(BAMBU_BUYER_QUEUE_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, list):
+                return d
+    except Exception:
+        pass
+    return []
+
+
+def _save_bambu_buyer_queue(q: list[dict[str, Any]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    BAMBU_BUYER_QUEUE_PATH.write_text(json.dumps(q[-40:], indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _send_buyer_print_done_msg_sync(client_name: str, order_title: str) -> tuple[bool, str]:
+    c_low = str(client_name or "").lower().strip()
+    t_low = str(order_title or "").lower().strip()
+    first_name = client_name.split()[0] if client_name else ""
+    msg = (
+        f"¡Hola{f' {first_name}' if first_name else ''}! "
+        "Ya tengo tu pieza recién impresa, la preparo y te la envío enseguida 📦😊"
+    )
+    for prof in _active_profiles():
+        try:
+            client = _get_client(prof["id"])
+            resp = client.inbox()
+            if not resp.ok or not isinstance(resp.data, dict):
+                continue
+            for c in resp.data.get("conversations", []):
+                buyer = str((c.get("with_user") or {}).get("name") or "").lower()
+                item_t = str((c.get("item") or {}).get("title") or "").lower()
+                if (c_low and c_low.split()[0] in buyer) or (t_low and (t_low in item_t or item_t in t_low)):
+                    cid = str(c.get("hash") or "")
+                    if cid:
+                        r = client.reply_to_conversation(cid, msg)
+                        if r.ok:
+                            _mark_chat_read(cid, "self_replied")
+                            return True, f"Enviado a {buyer or client_name}"
+        except Exception:
+            continue
+    return False, "No se encontró el chat del comprador"
+
+
+def _schedule_or_send_buyer_print_done_sync(linked: dict[str, Any], task_name: str) -> None:
+    client_name = str(linked.get("client") or "").strip()
+    order_title = str(linked.get("title") or task_name).strip()
+    if not client_name and not order_title:
+        return
+    now = datetime.now()
+    # Quiet hours: 21:30 - 09:59 -> send at 10:00
+    is_quiet = (now.hour < 10) or (now.hour > 21) or (now.hour == 21 and now.minute >= 30)
+    if not is_quiet:
+        ok, info = _send_buyer_print_done_msg_sync(client_name, order_title)
+        if ok:
+            _notify_all_sync(
+                f"📲 Comprador avisado · {client_name or order_title}",
+                f"Se ha enviado automáticamente a {client_name or 'su chat'} que la pieza ya está impresa.",
+            )
+        return
+
+    # Schedule for 10:00 (today if 00:00-09:59, tomorrow if 21:30-23:59)
+    target_dt = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    if now.hour >= 10:
+        target_dt = target_dt + timedelta(days=1)
+    q = _load_bambu_buyer_queue()
+    oid = str(linked.get("id") or task_name)
+    if any(x.get("order_id") == oid and x.get("status") == "pending" for x in q):
+        return
+    q.append(
+        {
+            "id": secrets.token_hex(5),
+            "order_id": oid,
+            "client": client_name,
+            "title": order_title,
+            "send_at_ts": target_dt.timestamp(),
+            "send_at": target_dt.strftime("%Y-%m-%d %H:%M"),
+            "status": "pending",
+        }
+    )
+    _save_bambu_buyer_queue(q)
+    _notify_all_sync(
+        f"🌙 Pieza terminada de noche · {client_name or order_title}",
+        f"El aviso automático al comprador queda programado para las 10:00 ({target_dt.strftime('%d/%m')}).",
+    )
+
+
+def _process_pending_buyer_notifies_sync() -> None:
+    q = _load_bambu_buyer_queue()
+    if not q:
+        return
+    now_ts = time.time()
+    changed = False
+    for job in q:
+        if job.get("status") != "pending":
+            continue
+        if float(job.get("send_at_ts") or 0) <= now_ts:
+            ok, msg = _send_buyer_print_done_msg_sync(str(job.get("client") or ""), str(job.get("title") or ""))
+            job["status"] = "sent" if ok else "failed"
+            job["result"] = msg
+            changed = True
+            if ok:
+                _notify_all_sync(
+                    f"📲 Comprador avisado (10:00) · {job.get('client') or job.get('title')}",
+                    "Enviado automáticamente el mensaje de pieza impresa al abrir el horario diurno.",
+                )
+    if changed:
+        _save_bambu_buyer_queue(q)
+
+
 def _check_bambu_alerts_sync() -> None:
     b = _fetch_bambu_status_sync(max_age=15.0)
     if not b.get("available"):
@@ -2040,6 +2154,7 @@ def _check_bambu_alerts_sync() -> None:
                     f"Bambulina terminó «{task_name}» ({w:.0f} g) · Venta: {linked.get('price', 0):.2f} € · Coste: {linked.get('total_cost', 0):.2f} € · Beneficio: +{linked.get('profit', 0):.2f} €.",
                     alexa_text=f"Bambulina ha terminado el pedido de {c_name}, {task_name}.",
                 )
+                _schedule_or_send_buyer_print_done_sync(linked, task_name)
             else:
                 _notify_all_sync(
                     f"✅ ¡Impresión terminada! · {task_name}",
@@ -2441,6 +2556,7 @@ async def _background_watcher() -> None:
         if time.time() - last_uptime_check >= 60:
             await anyio.to_thread.run_sync(_check_uptime_alerts_sync)
             await anyio.to_thread.run_sync(_check_bambu_alerts_sync)
+            await anyio.to_thread.run_sync(_process_pending_buyer_notifies_sync)
             last_uptime_check = time.time()
         if time.time() - last_sales_check >= 180:
             await anyio.to_thread.run_sync(_check_sales_shipping_sync)
@@ -2564,7 +2680,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.15.3",
+            "version": "2.16.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),

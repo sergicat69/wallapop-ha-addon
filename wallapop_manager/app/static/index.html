@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SBFORMA" />
-  <link rel="manifest" href="./manifest.json?v=2.15.3" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.15.3" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.15.3" />
+  <link rel="manifest" href="./manifest.json?v=2.16.0" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.16.0" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.16.0" />
   <title>SBFORMA · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.15.3" />
+  <link rel="stylesheet" href="./static/style.css?v=2.16.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="SBFORMA" class="brand-icon" />
         <div>
-          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.15.3</button></div>
+          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.16.0</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -83,46 +83,50 @@
           </div>
         </div>
 
-        <div id="dash-bambu-card" class="card bambu-card hidden"></div>
-        <div id="dash-sales-card" class="card dash-sales-card hidden"></div>
-        <div id="dash-print-queue-card" class="card ha-health-card hidden"></div>
-        <div id="dash-uptime-card" class="card uptime-card hidden"></div>
-        <div id="dash-ha-health-card" class="card ha-health-card hidden"></div>
-
-        <div class="dash-toolbar">
-          <select id="dash-month-filter" class="month-select" aria-label="Filtrar por mes">
-            <option value="all">📅 Todos los meses</option>
-          </select>
-          <button id="btn-open-business" type="button" class="btn btn-secondary btn-compact">💼 Negocio</button>
-          <button id="btn-open-reviews" type="button" class="btn btn-secondary btn-compact">⭐ Opiniones</button>
-          <button id="btn-toggle-chart" type="button" class="btn btn-secondary btn-compact">📊 Gráfica</button>
-          <button id="btn-export-csv" type="button" class="btn btn-secondary btn-compact">📤 CSV</button>
+        <div class="dash-col-side">
+          <div id="dash-bambu-card" class="card bambu-card hidden"></div>
+          <div id="dash-sales-card" class="card dash-sales-card hidden"></div>
+          <div id="dash-print-queue-card" class="card ha-health-card hidden"></div>
+          <div id="dash-uptime-card" class="card uptime-card hidden"></div>
+          <div id="dash-ha-health-card" class="card ha-health-card hidden"></div>
         </div>
 
-        <div id="dash-chart-card" class="card dash-chart-card hidden">
-          <div class="chart-head">
-            <span>Evolución mensual</span>
-            <span class="chart-legend"><i class="leg-in"></i>Ingresos <i class="leg-out"></i>Gastos</span>
+        <div class="dash-col-main">
+          <div class="dash-toolbar">
+            <select id="dash-month-filter" class="month-select" aria-label="Filtrar por mes">
+              <option value="all">📅 Todos los meses</option>
+            </select>
+            <button id="btn-open-business" type="button" class="btn btn-secondary btn-compact">💼 Negocio</button>
+            <button id="btn-open-reviews" type="button" class="btn btn-secondary btn-compact">⭐ Opiniones</button>
+            <button id="btn-toggle-chart" type="button" class="btn btn-secondary btn-compact">📊 Gráfica</button>
+            <button id="btn-export-csv" type="button" class="btn btn-secondary btn-compact">📤 CSV</button>
           </div>
-          <div id="dash-chart-bars" class="chart-bars"></div>
-        </div>
 
-        <div class="filter-pills dash-pills" id="orders-filters">
-          <button class="pill active" data-filter="all">Todos</button>
-          <button class="pill" data-filter="3d">🖨️ 3D</button>
-          <button class="pill" data-filter="web">🌐 Web</button>
-          <button class="pill" data-filter="expenses">🧵 Gastos</button>
-          <button class="pill" data-filter="in_progress">En curso</button>
-          <button class="pill" data-filter="delivered">Entregados</button>
-          <button class="pill" data-filter="unpaid">Sin cobrar</button>
-          <button class="pill" data-filter="cancelled">Cancelados</button>
-        </div>
+          <div id="dash-chart-card" class="card dash-chart-card hidden">
+            <div class="chart-head">
+              <span>Evolución mensual</span>
+              <span class="chart-legend"><i class="leg-in"></i>Ingresos <i class="leg-out"></i>Gastos</span>
+            </div>
+            <div id="dash-chart-bars" class="chart-bars"></div>
+          </div>
 
-        <div id="orders-list" class="list"></div>
+          <div class="filter-pills dash-pills" id="orders-filters">
+            <button class="pill active" data-filter="all">Todos</button>
+            <button class="pill" data-filter="3d">🖨️ 3D</button>
+            <button class="pill" data-filter="web">🌐 Web</button>
+            <button class="pill" data-filter="expenses">🧵 Gastos</button>
+            <button class="pill" data-filter="in_progress">En curso</button>
+            <button class="pill" data-filter="delivered">Entregados</button>
+            <button class="pill" data-filter="unpaid">Sin cobrar</button>
+            <button class="pill" data-filter="cancelled">Cancelados</button>
+          </div>
 
-        <div class="dash-cta-wrap row-2">
-          <button id="btn-new-order" type="button" class="btn btn-orange">+ Pedido / Web</button>
-          <button id="btn-new-expense" type="button" class="btn btn-expense">🧵 + Gasto</button>
+          <div id="orders-list" class="list"></div>
+
+          <div class="dash-cta-wrap row-2">
+            <button id="btn-new-order" type="button" class="btn btn-orange">+ Pedido / Web</button>
+            <button id="btn-new-expense" type="button" class="btn btn-expense">🧵 + Gasto</button>
+          </div>
         </div>
       </section>
 
@@ -1201,6 +1205,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.15.3"></script>
+  <script src="./static/app.js?v=2.16.0"></script>
 </body>
 </html>
