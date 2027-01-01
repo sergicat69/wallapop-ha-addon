@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.18.0
+- **🤖 Estados automáticos de Pedidos 3D:** nuevos estados (`⏳ En cola`, `🖨️ Imprimiendo`, `📦 Pdte. entrega / envío`, `🚚 Entregado para enviar`, `✅ Entregado`, `❌ Cancelado`) que cambian solos automáticamente cuando entra una venta en Wallapop, cuando ligas/terminas una impresión en Bambulina A1, cuando depositas el paquete en InPost/Correos y cuando Wallapop confirma la entrega (marcando también `Cobrado`).
+
 ## 2.17.4
 - **🖨️ Asignar impresión directamente a ventas en curso de Wallapop:** el desplegable de *¿De quién es esta impresión?* ahora muestra también tus ventas en curso de Wallapop para ligarlas con 1 toque (creando el Pedido 3D automáticamente).
 

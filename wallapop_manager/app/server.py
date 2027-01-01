@@ -1534,7 +1534,7 @@ def _build_weekly_summary_sync() -> tuple[str, str]:
         sum(float(o.get("price") or 0) for o in enriched if o.get("status") != "cancelled" and not o.get("paid", False)),
         2,
     )
-    in_prog = sum(1 for o in enriched if o.get("status") == "in_progress")
+    in_prog = sum(1 for o in enriched if o.get("status") in ("queued", "printing", "ready_to_ship", "shipped", "in_progress"))
     ar_logs = _load_autoreply_state().get("logs") or []
     ai_week = sum(1 for l in ar_logs if int(l.get("ts") or 0) >= week_ago_ms and l.get("reply_sent"))
 
@@ -2339,6 +2339,17 @@ def _check_bambu_alerts_sync() -> None:
             w = b.get("weight_g") or 0
             linked = _get_bambu_linked_order_sync(task_name)
             if linked:
+                # Auto-avanzar estado del pedido a "ready_to_ship" (Pdte. entrega/envío)
+                try:
+                    odata = _load_orders_3d()
+                    for o in odata.get("orders") or []:
+                        if o.get("id") == linked.get("id") and o.get("status") in ("queued", "printing", "in_progress"):
+                            o["status"] = "ready_to_ship"
+                            o["updated_at"] = int(time.time() * 1000)
+                            _save_orders_3d(odata)
+                            break
+                except Exception:
+                    pass
                 c_name = linked.get("client") or "Cliente"
                 _notify_all_sync(
                     f"✅ ¡Pedido listo para {c_name}! · {task_name}",
@@ -2875,7 +2886,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.17.4",
+            "version": "2.18.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -3911,7 +3922,7 @@ async def api_orders_3d_list(request: Request) -> JSONResponse:
                 "3d": sum(1 for o in enriched if o["category"] == "3d"),
                 "web": sum(1 for o in enriched if o["category"] == "web"),
                 "expenses": len(expenses),
-                "in_progress": sum(1 for o in enriched if o.get("status") == "in_progress"),
+                "in_progress": sum(1 for o in enriched if o.get("status") in ("queued", "printing", "ready_to_ship", "shipped", "in_progress")),
                 "delivered": len(delivered),
                 "unpaid": len(unpaid),
                 "cancelled": sum(1 for o in enriched if o.get("status") == "cancelled"),
@@ -4068,9 +4079,9 @@ async def api_orders_3d_save(request: Request) -> JSONResponse:
     def _run():
         data = _load_orders_3d()
         now_ms = int(time.time() * 1000)
-        status_val = str(body.get("status") or "in_progress")
-        if status_val not in ("in_progress", "delivered", "cancelled"):
-            status_val = "in_progress"
+        status_val = str(body.get("status") or "queued")
+        if status_val not in ("queued", "printing", "ready_to_ship", "shipped", "in_progress", "delivered", "cancelled"):
+            status_val = "queued"
         cat_val = str(body.get("category") or "3d").lower()
         if cat_val not in ("3d", "web"):
             cat_val = "3d"
@@ -5131,6 +5142,31 @@ def _parse_rich_sdui_sales(raw_data: Any, profile_id: str = "primary", profile_n
     return out
 
 
+def _auto_mark_order_shipped_sync(sale_title: str, buyer_name: str) -> bool:
+    norm_sale = re.sub(r"\s+", " ", str(sale_title or "").strip().lower())
+    norm_buyer = re.sub(r"\s+", " ", str(buyer_name or "").strip().lower())
+    if not norm_sale:
+        return False
+    data = _load_orders_3d()
+    changed = False
+    now_ms = int(time.time() * 1000)
+    for o in data.get("orders") or []:
+        if o.get("status") in ("shipped", "delivered", "cancelled"):
+            continue
+        ot = re.sub(r"\s+", " ", str(o.get("title") or "").strip().lower())
+        oc = re.sub(r"\s+", " ", str(o.get("client") or "").strip().lower())
+        title_match = ot and (ot in norm_sale or norm_sale in ot)
+        buyer_match = not norm_buyer or not oc or (oc in norm_buyer or norm_buyer in oc)
+        if title_match and buyer_match:
+            o["status"] = "shipped"
+            o["updated_at"] = now_ms
+            changed = True
+            break
+    if changed:
+        _save_orders_3d(data)
+    return changed
+
+
 def _auto_mark_order_delivered_sync(sale_title: str, buyer_name: str = "") -> bool:
     norm_sale = re.sub(r"\s+", " ", str(sale_title or "").strip().lower())
     norm_buyer = re.sub(r"\s+", " ", str(buyer_name or "").strip().lower())
@@ -5192,7 +5228,7 @@ def _auto_create_order_for_sale_sync(sale: dict[str, Any]) -> bool:
             "print_hours": 0,
             "labor_minutes": 10,
             "extra_cost": float(data["rates"].get("packaging_eur", 0.5)),
-            "status": "in_progress",
+            "status": "queued",
             "paid": False,
             "created_at": now_ms,
             "updated_at": now_ms,
@@ -5233,6 +5269,9 @@ def _check_sales_shipping_sync() -> None:
                 curr[sid] = {"sig": sig, "done": False}
                 if seeded and (not old or old.get("sig") != sig):
                     created_ord = _auto_create_order_for_sale_sync(s) if not old else False
+                    detail_low = f"{s.get('delivery_status') or ''} {s.get('detail') or ''}".lower()
+                    if any(k in detail_low for k in ("en camino", "enviado", "entregado a la empresa", "recogido", "transit", "shipped", "dropped")):
+                        _auto_mark_order_shipped_sync(str(s.get("title") or ""), str(s.get("buyer") or ""))
                     _notify_all_sync(
                         f"📦 Venta en curso · {s.get('title')}",
                         f"{s.get('detail') or 'Actualización de envío'}"
@@ -5990,6 +6029,8 @@ async def api_bambu_link_order(request: Request) -> JSONResponse:
                     o["linked_prints"] = prints
                     o["grams"] = round(sum(float(p.get("grams") or 0) for p in prints), 1)
                     o["print_hours"] = round(sum(float(p.get("hours") or 0) for p in prints), 2)
+                    if o.get("status") in ("queued", "in_progress"):
+                        o["status"] = "printing"
                     o["updated_at"] = now_ms
                     target_order = o
                     break
@@ -6021,7 +6062,7 @@ async def api_bambu_link_order(request: Request) -> JSONResponse:
                 ],
                 "labor_minutes": max(0.0, float(body.get("labor_minutes") or 10)),
                 "extra_cost": max(0.0, float(body.get("extra_cost") if body.get("extra_cost") is not None else rates.get("packaging_eur", 0.5))),
-                "status": "in_progress",
+                "status": "printing",
                 "paid": bool(body.get("paid", False)),
                 "created_at": now_ms,
                 "updated_at": now_ms,

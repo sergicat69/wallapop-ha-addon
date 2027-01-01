@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.17.4";
+const CLIENT_VERSION = "2.18.0";
 
 const state = {
   profiles: [],
@@ -2387,7 +2387,7 @@ function renderOrders3D() {
     const cat = (o.category || "3d").toLowerCase();
     if (state.orderFilter === "3d") return cat === "3d";
     if (state.orderFilter === "web") return cat === "web";
-    if (state.orderFilter === "in_progress") return o.status === "in_progress";
+    if (state.orderFilter === "in_progress") return ["queued", "printing", "ready_to_ship", "shipped", "in_progress"].includes(o.status);
     if (state.orderFilter === "delivered") return o.status === "delivered";
     if (state.orderFilter === "unpaid") return o.status !== "cancelled" && !o.paid;
     if (state.orderFilter === "cancelled") return o.status === "cancelled";
@@ -2408,7 +2408,16 @@ function renderOrders3D() {
   const ordersHtml = filtered
     .map((o) => {
       const cat = (o.category || "3d").toLowerCase();
-      const stLabel = o.status === "delivered" ? "Entregado" : o.status === "cancelled" ? "Cancelado" : "En curso";
+      const stMap = {
+        queued: "⏳ En cola",
+        printing: "🖨️ Imprimiendo",
+        ready_to_ship: "📦 Pdte. entrega",
+        shipped: "🚚 Entregado para enviar",
+        in_progress: "⏳ En curso",
+        delivered: "✅ Entregado",
+        cancelled: "❌ Cancelado",
+      };
+      const stLabel = stMap[o.status] || "⏳ En cola";
       const catBadge = cat === "web"
         ? `<span class="ord-badge web">🌐 Web</span>`
         : `<span class="ord-badge cat3d">🖨️ 3D</span>`;
@@ -2545,7 +2554,7 @@ function openOrderModal(orderId = null, asDuplicate = false) {
   }
   $("#ord-labor").value = existing ? existing.labor_minutes : 10;
   $("#ord-extra").value = existing ? existing.extra_cost : (state.rates3d.packaging_eur ?? 0.5);
-  $("#ord-status").value = isEdit ? existing.status : "in_progress";
+  $("#ord-status").value = isEdit ? (existing.status === "in_progress" ? "queued" : existing.status) : "queued";
   $("#ord-paid").checked = isEdit ? Boolean(existing.paid) : false;
   $("#ord-notes").value = existing ? existing.notes || "" : "";
   $("#btn-ord-duplicate").classList.toggle("hidden", !isEdit);
@@ -3087,7 +3096,7 @@ async function renderBusinessTab(tab) {
         $("#ord-title").value = btn.dataset.txTitle;
         $("#ord-client").value = btn.dataset.txBuyer || "";
         $("#ord-price").value = Number(btn.dataset.txPrice || 0);
-        $("#ord-status").value = isDone ? "delivered" : "in_progress";
+        $("#ord-status").value = isDone ? "delivered" : "queued";
         $("#ord-paid").checked = isDone;
         updateOrderLiveCalc();
       })
@@ -3788,7 +3797,7 @@ function renderPrintQueue() {
   const pending = (state.orders3d || []).filter(
     (o) =>
       (o.category || "3d") === "3d" &&
-      o.status === "in_progress" &&
+      (o.status === "queued" || o.status === "in_progress") &&
       !(o.linked_prints && o.linked_prints.length) &&
       Number(o.grams || 0) <= 0
   );
@@ -4677,7 +4686,7 @@ async function loadDashSales() {
         $("#ord-title").value = tx.title || "Venta Wallapop";
         $("#ord-client").value = tx.buyer || "";
         $("#ord-price").value = Number(btn.dataset.dsalePrice || 0);
-        $("#ord-status").value = "in_progress";
+        $("#ord-status").value = "queued";
         $("#ord-paid").checked = false;
         updateOrderLiveCalc();
       })

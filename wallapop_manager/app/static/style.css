@@ -603,6 +603,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .order-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
 .ord-badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text); }
 .ord-badge.delivered { background: rgba(19, 193, 172, 0.18); color: var(--accent); }
+.ord-badge.queued { background: rgba(255, 193, 7, 0.18); color: #ffd54f; }
+.ord-badge.printing { background: rgba(155, 123, 255, 0.2); color: #d5c6ff; }
+.ord-badge.ready_to_ship { background: rgba(255, 140, 36, 0.2); color: #ffad5c; }
+.ord-badge.shipped { background: rgba(74, 163, 255, 0.2); color: #7cc0ff; }
 .ord-badge.unpaid { background: rgba(255, 140, 36, 0.2); color: #ffad5c; }
 .ord-badge.cancelled { background: rgba(229, 72, 77, 0.18); color: #ff7b7f; }
 .calc-preview {
