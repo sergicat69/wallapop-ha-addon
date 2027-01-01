@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.15.2
+- **🏷️ Enlace directo a `/shipping-label` (Correos / InPost / etc.):** al abrir la etiqueta en Wallapop ahora va directo a `.../delivery/tracking/<id>/shipping-label`, y el botón de mapa pasa a llamarse **📍 Punto entrega ↗** para servir tanto para InPost como para Correos, Seur o GLS.
+
 ## 2.15.1
 - **🏷️ Rebranding completo a SBFORMA:** actualizado el nombre de la aplicación y marca a **SBFORMA** en la PWA (`manifest.json`), pestaña del navegador, cabecera, pantalla de bloqueo, sello de fotos Nano Banana, tarjetas QR, Instagram y avisos.
 

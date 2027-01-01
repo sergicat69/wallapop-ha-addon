@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.15.1";
+const CLIENT_VERSION = "2.15.2";
 
 const state = {
   profiles: [],
@@ -2999,7 +2999,7 @@ async function renderBusinessTab(tab) {
       const shipActions = !isDone
         ? `<div class="sched-actions" style="flex-wrap:wrap;">
              <button type="button" class="btn btn-primary" data-tx-label="${escapeHtml(tx.request_id || tx.id || "")}">🏷️ Etiqueta</button>
-             <a class="btn btn-secondary" style="text-decoration:none;" href="${escapeHtml(inpostUrl)}" target="_blank" rel="noopener">📍 InPost cercano ↗</a>
+             <a class="btn btn-secondary" style="text-decoration:none;" href="${escapeHtml(inpostUrl)}" target="_blank" rel="noopener">📍 Punto entrega ↗</a>
              <button type="button" class="btn btn-secondary" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-buyer="${escapeHtml(tx.buyer || "")}" data-tx-price="${numPrice}" data-tx-done="0">+ Pedido 3D</button>
            </div>`
         : `<button type="button" class="btn btn-secondary btn-compact" data-tx-title="${escapeHtml(tx.title || "Venta Wallapop")}" data-tx-buyer="${escapeHtml(tx.buyer || "")}" data-tx-price="${numPrice}" data-tx-done="1">+ Pasar al Dashboard</button>`;
@@ -4452,8 +4452,11 @@ async function openSaleLabelModal(tx) {
   `;
   const wpLink = $("#slabel-wp-link");
   const isAccept = (tx.tracking_url || "").includes("/selling/accept") || /selecciona un m[eé]todo/i.test(tx.detail || "");
-  wpLink.href = tx.tracking_url || "https://es.wallapop.com/app/sales";
-  wpLink.textContent = isAccept ? "✅ Aceptar venta y elegir envío ↗" : "🏷️ Abrir envío / QR en Wallapop ↗";
+  const rid = tx.request_id || tx.id || "";
+  wpLink.href = isAccept
+    ? (tx.tracking_url || "https://es.wallapop.com/app/sales")
+    : (rid ? `https://es.wallapop.com/app/delivery/tracking/${encodeURIComponent(rid)}/shipping-label` : (tx.tracking_url || "https://es.wallapop.com/app/sales"));
+  wpLink.textContent = isAccept ? "✅ Aceptar venta y elegir envío ↗" : "🏷️ Abrir etiqueta envío ↗";
   $("#slabel-inpost-link").href = inpostUrlForSale(tx);
 
   const showQr = (url) => {
@@ -4548,7 +4551,7 @@ async function loadDashSales() {
           </div>
           <div class="sched-actions" style="flex-wrap:wrap;margin-top:2px;">
             <button type="button" class="btn btn-primary" data-dsale-label="${idx}">🏷️ Etiqueta</button>
-            <a class="btn btn-secondary" style="text-decoration:none;" href="${escapeHtml(inpostUrl)}" target="_blank" rel="noopener">📍 InPost ↗</a>
+            <a class="btn btn-secondary" style="text-decoration:none;" href="${escapeHtml(inpostUrl)}" target="_blank" rel="noopener">📍 Punto entrega ↗</a>
             <button type="button" class="btn btn-secondary" data-dsale-ord="${idx}" data-dsale-price="${numPrice}">+ Pedido 3D</button>
           </div>
         </div>`;
