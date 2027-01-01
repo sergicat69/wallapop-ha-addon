@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.15.3
+- **🔧 Fix urgente de carga en `app.js`:** corregida una variable duplicada (`rid`) que impedía arrancar la interfaz tras actualizar a v2.15.2.
+
 ## 2.15.2
 - **🏷️ Enlace directo a `/shipping-label` (Correos / InPost / etc.):** al abrir la etiqueta en Wallapop ahora va directo a `.../delivery/tracking/<id>/shipping-label`, y el botón de mapa pasa a llamarse **📍 Punto entrega ↗** para servir tanto para InPost como para Correos, Seur o GLS.
 

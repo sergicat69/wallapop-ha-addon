@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.15.2";
+const CLIENT_VERSION = "2.15.3";
 
 const state = {
   profiles: [],
@@ -4452,7 +4452,6 @@ async function openSaleLabelModal(tx) {
   `;
   const wpLink = $("#slabel-wp-link");
   const isAccept = (tx.tracking_url || "").includes("/selling/accept") || /selecciona un m[eé]todo/i.test(tx.detail || "");
-  const rid = tx.request_id || tx.id || "";
   wpLink.href = isAccept
     ? (tx.tracking_url || "https://es.wallapop.com/app/sales")
     : (rid ? `https://es.wallapop.com/app/delivery/tracking/${encodeURIComponent(rid)}/shipping-label` : (tx.tracking_url || "https://es.wallapop.com/app/sales"));
