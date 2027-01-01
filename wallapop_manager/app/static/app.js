@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.16.0";
+const CLIENT_VERSION = "2.16.1";
 
 const state = {
   profiles: [],
@@ -4460,8 +4460,12 @@ async function openSaleLabelModal(tx) {
 
   const showQr = (url) => {
     const wrap = $("#slabel-qr-wrap");
+    const img = $("#slabel-qr-img");
     if (url) {
-      $("#slabel-qr-img").src = url;
+      img.onerror = () => {
+        wrap.classList.add("hidden");
+      };
+      img.src = url;
       $("#slabel-url-input").value = url;
       wrap.classList.remove("hidden");
     } else {
@@ -4495,6 +4499,27 @@ $("#btn-slabel-paste")?.addEventListener("click", async () => {
     showToast("Pega el enlace manualmente en la caja");
   }
 });
+$("#btn-slabel-upload")?.addEventListener("click", () => $("#slabel-file")?.click());
+$("#slabel-file")?.addEventListener("change", async () => {
+  const file = $("#slabel-file").files?.[0];
+  if (!file || !activeSaleTx) return;
+  const rid = activeSaleTx.request_id || activeSaleTx.id || "";
+  const fd = new FormData();
+  fd.append("photo", file, "label.jpg");
+  const res = await api(`sales/${encodeURIComponent(rid)}/label-upload`, { method: "POST", body: fd });
+  $("#slabel-file").value = "";
+  if (res.ok && res.label_url) {
+    activeSaleTx.label_url = res.label_url;
+    $("#slabel-qr-img").onerror = null;
+    $("#slabel-qr-img").src = res.label_url;
+    $("#slabel-url-input").value = res.label_url;
+    $("#slabel-qr-wrap").classList.remove("hidden");
+    showToast("📸 QR de etiqueta guardado en la app ✓");
+  } else {
+    showToast(res.error || "No se pudo subir la imagen", 3500);
+  }
+});
+
 $("#btn-slabel-save")?.addEventListener("click", async () => {
   if (!activeSaleTx) return;
   const rid = activeSaleTx.request_id || activeSaleTx.id || "";
@@ -4504,16 +4529,18 @@ $("#btn-slabel-save")?.addEventListener("click", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ label_url: url }),
   });
-  if (res.ok) {
-    activeSaleTx.label_url = url;
-    if (url) {
-      $("#slabel-qr-img").src = url;
-      $("#slabel-qr-wrap").classList.remove("hidden");
-      showToast("QR de etiqueta guardado en la app ✓");
-    } else {
-      $("#slabel-qr-wrap").classList.add("hidden");
-      showToast("Etiqueta quitada");
-    }
+  if (!res.ok) {
+    return showToast(res.error || "Enlace inválido", 4500);
+  }
+  activeSaleTx.label_url = url;
+  if (url) {
+    $("#slabel-qr-img").onerror = () => $("#slabel-qr-wrap").classList.add("hidden");
+    $("#slabel-qr-img").src = url;
+    $("#slabel-qr-wrap").classList.remove("hidden");
+    showToast("QR de etiqueta guardado en la app ✓");
+  } else {
+    $("#slabel-qr-wrap").classList.add("hidden");
+    showToast("Etiqueta quitada");
   }
 });
 

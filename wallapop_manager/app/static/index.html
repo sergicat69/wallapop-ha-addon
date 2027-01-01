@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SBFORMA" />
-  <link rel="manifest" href="./manifest.json?v=2.16.0" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.16.0" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.16.0" />
+  <link rel="manifest" href="./manifest.json?v=2.16.1" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.16.1" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.16.1" />
   <title>SBFORMA · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.16.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.16.1" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="SBFORMA" class="brand-icon" />
         <div>
-          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.16.0</button></div>
+          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.16.1</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -1139,7 +1139,9 @@
         <a id="slabel-inpost-link" class="btn btn-secondary" style="text-align:center;text-decoration:none;" target="_blank" rel="noopener">📍 Puntos entrega ↗</a>
       </div>
       <div class="ai-box">
-        <div class="muted small"><strong>📌 Guardar QR de etiqueta en la app:</strong> si Wallapop te abre la imagen PNG del QR, copia su enlace y pégalo aquí para verlo siempre dentro de esta app.</div>
+        <div class="muted small"><strong>📌 Guardar QR de etiqueta en la app:</strong> sube una captura/foto del QR o pega el enlace directo <code>.png</code> de la imagen (no el enlace web de <code>/shipping-label</code>).</div>
+        <input id="slabel-file" type="file" accept="image/*" class="hidden" />
+        <button id="btn-slabel-upload" type="button" class="btn btn-secondary btn-full">📸 Subir captura / imagen del QR</button>
         <div style="display:flex;gap:8px;">
           <input id="slabel-url-input" type="text" placeholder="https://wallapop-delivery-labels.wallapop.com/....png" />
           <button id="btn-slabel-paste" type="button" class="btn btn-secondary btn-compact">📋 Pegar</button>
@@ -1205,6 +1207,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.16.0"></script>
+  <script src="./static/app.js?v=2.16.1"></script>
 </body>
 </html>

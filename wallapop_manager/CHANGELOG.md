@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.16.1
+- **📸 Subir captura / imagen del QR en Etiqueta:** añadido botón `📸 Subir captura / imagen del QR` dentro del modal de Etiqueta para guardar cualquier captura o foto del código QR en la app, más validación para avisar si se pega una URL web (`/shipping-label`) en vez de la imagen `.png`.
+
 ## 2.16.0
 - **🖥️ Diseño adaptado a PC (2 columnas) + scrollbar oscuro:** en ordenador la pantalla principal se amplía a `1180px` con 2 columnas limpias (finanzas y pedidos a la izquierda; Bambulina A1, ventas pendientes, cola de impresión, webs y energía a la derecha) manteniendo el diseño móvil intacto.
 - **🌙 Aviso automático al comprador al terminar Bambulina (con respeto nocturno hasta las 10:00):** si una impresión ligada a un pedido termina de día (`10:00–21:30`), avisa automáticamente al comprador en su chat de Wallapop; si termina de noche, lo deja en cola y lo envía automáticamente a las **10:00 de la mañana**.

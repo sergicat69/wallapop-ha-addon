@@ -2680,7 +2680,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.16.0",
+            "version": "2.16.1",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4591,6 +4591,7 @@ async def api_item_photo_nano_banana(request: Request) -> JSONResponse:
 
 SALES_TRACKING_PATH = DATA_DIR / "sales_tracking_state.json"
 SALE_LABELS_PATH = DATA_DIR / "sale_labels.json"
+SALE_LABELS_IMG_DIR = DATA_DIR / "sale_label_imgs"
 
 
 def _load_sale_labels() -> dict[str, str]:
@@ -4912,11 +4913,54 @@ async def api_sale_label_get(request: Request) -> JSONResponse:
 
 
 async def api_sale_label_save(request: Request) -> JSONResponse:
-    req_id = str(request.path_params["request_id"]).strip()
+    req_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(request.path_params["request_id"]).strip())
     body = await request.json()
     label_url = str(body.get("label_url") or "").strip()
+    if label_url and ("/shipping-label" in label_url or "/delivery/tracking/" in label_url) and not re.search(r"\.(png|jpg|jpeg|webp)(\?|$)", label_url, re.I):
+        return JSONResponse(
+            {"ok": False, "error": "Ese enlace es la página web, no la imagen del QR. Copia el enlace de la imagen .png o sube una captura."},
+            status_code=400,
+        )
     await anyio.to_thread.run_sync(_save_sale_label, req_id, label_url)
     return JSONResponse({"ok": True, "request_id": req_id, "label_url": label_url})
+
+
+async def api_sale_label_upload(request: Request) -> JSONResponse:
+    req_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(request.path_params["request_id"]).strip())
+    form = await request.form()
+    upload = form.get("photo")
+    if not req_id or not upload or not hasattr(upload, "read"):
+        return JSONResponse({"ok": False, "error": "Sube una captura o imagen del QR."}, status_code=400)
+    raw = await upload.read()
+    if not raw:
+        return JSONResponse({"ok": False, "error": "La imagen está vacía."}, status_code=400)
+
+    def _run():
+        SALE_LABELS_IMG_DIR.mkdir(parents=True, exist_ok=True)
+        dest = SALE_LABELS_IMG_DIR / f"{req_id}.jpg"
+        try:
+            from PIL import Image
+
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=92)
+            dest.write_bytes(buf.getvalue())
+        except Exception:
+            dest.write_bytes(raw)
+        url = f"./api/sales/{req_id}/label-image?t={int(time.time())}"
+        _save_sale_label(req_id, url)
+        return url
+
+    url = await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True, "request_id": req_id, "label_url": url})
+
+
+async def api_sale_label_image(request: Request) -> Response:
+    req_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(request.path_params["request_id"]).strip())
+    p = SALE_LABELS_IMG_DIR / f"{req_id}.jpg"
+    if not p.exists():
+        return Response(status_code=404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 async def api_market_price(request: Request) -> JSONResponse:
@@ -6097,6 +6141,8 @@ routes = [
     Route("/api/sales", api_sales),
     Route("/api/sales/{request_id}/label", api_sale_label_get),
     Route("/api/sales/{request_id}/label", api_sale_label_save, methods=["POST"]),
+    Route("/api/sales/{request_id}/label-upload", api_sale_label_upload, methods=["POST"]),
+    Route("/api/sales/{request_id}/label-image", api_sale_label_image),
     Route("/api/market-price", api_market_price),
     Route("/api/reputation", api_reputation),
     Route("/api/categories", api_categories),
