@@ -1,5 +1,8 @@
 # Historial de cambios
 
+## 2.17.2
+- **🔧 Fix al aplicar descuento por pack a todos los anuncios:** corregido el listado de anuncios del perfil usando `client.seller_items(user_hash, ...)` para que añada el descuento a todos los anuncios activos sin errores.
+
 ## 2.17.1
 - **📦 Aplicar descuento por pack a TODOS los anuncios de golpe:** nuevo botón en Ajustes (`📦 Poner este descuento en TODOS mis anuncios`) para añadir automáticamente el texto de descuento por cantidad (`2 uds -10% / 3+ uds -15%`) a todos tus anuncios activos que aún no lo tengan.
 

@@ -2852,7 +2852,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.17.1",
+            "version": "2.17.2",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -4571,16 +4571,22 @@ async def api_items_apply_pack_discount(request: Request) -> JSONResponse:
         updated = 0
         skipped = 0
         failed = 0
+        last_err = ""
         for prof in _active_profiles():
             pid = prof.get("id", "primary")
             try:
                 client = _get_client(pid)
-                items = client.my_items()
+                user_hash = _extract_user_hash(client)
+                if not user_hash:
+                    failed += 1
+                    last_err = f"Sin user_hash en {prof.get('name', pid)}"
+                    continue
+                items = client.seller_items(user_hash, pages=3, max_items=100)
                 for it in items:
                     st = str(getattr(it, "status", "") or "").lower()
                     if getattr(it, "sold", False) or st in ("sold", "inactive", "paused"):
                         continue
-                    iid = str(getattr(it, "hash", "") or getattr(it, "id", "") or "")
+                    iid = str(getattr(it, "id", None) or getattr(it, "item_id", "") or "")
                     if not iid:
                         continue
                     desc = str(getattr(it, "description", "") or "").strip()
@@ -4604,16 +4610,18 @@ async def api_items_apply_pack_discount(request: Request) -> JSONResponse:
                         updated += 1
                     else:
                         failed += 1
+                        last_err = resp.error_reason or f"HTTP {resp.status}"
                     time.sleep(0.5)
-            except Exception:
+            except Exception as exc:
                 failed += 1
+                last_err = str(exc)
         _invalidate_items_cache()
         return {
             "ok": True,
             "updated": updated,
             "skipped": skipped,
             "failed": failed,
-            "message": f"📦 Añadido a {updated} anuncio(s)" + (f" · {skipped} ya lo tenían" if skipped else "") + (f" · {failed} error(es)" if failed else ""),
+            "message": f"📦 Añadido a {updated} anuncio(s)" + (f" · {skipped} ya lo tenían" if skipped else "") + (f" · {failed} error(es): {last_err}" if failed else ""),
         }, 200
 
     payload, status = await anyio.to_thread.run_sync(_run)
