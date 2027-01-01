@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.13.0";
+const CLIENT_VERSION = "2.14.0";
 
 const state = {
   profiles: [],
@@ -729,7 +729,10 @@ async function openChat(convId) {
   openModal("chat-modal");
 
   const pidQ = conv.profile_id ? `?profile_id=${encodeURIComponent(conv.profile_id)}` : "";
-  const data = await api(`conversations/${encodeURIComponent(convId)}${pidQ}`);
+  const [data] = await Promise.all([
+    api(`conversations/${encodeURIComponent(convId)}${pidQ}`),
+    state.salesOngoing.length ? Promise.resolve() : loadDashSales(),
+  ]);
   if (!data.ok) {
     $("#chat-messages").innerHTML = `<div class="empty">${escapeHtml(data.error || "Error")}</div>`;
     return;
@@ -770,12 +773,32 @@ function renderMessages() {
              <button type="button" class="btn btn-danger" data-offer-decline="${escapeHtml(m.offer_id)}">❌ Rechazar</button>
            </div>`
         : "";
+      const isSaleMsg =
+        m.type !== "text" &&
+        /has hecho una venta|selecciona un m[eé]todo de env[ií]o|entrega el paquete|prepara el paquete/i.test(m.text || "");
+      let saleBtn = "";
+      if (isSaleMsg && state.activeConv) {
+        const matchedSale = findSaleForConv(state.activeConv);
+        if (matchedSale) {
+          const needsAccept = (matchedSale.tracking_url || "").includes("/selling/accept") || /selecciona un m[eé]todo/i.test(matchedSale.detail || m.text || "");
+          saleBtn = `<div class="offer-actions">
+            <button type="button" class="btn btn-primary" data-chat-sale="${escapeHtml(matchedSale.request_id || matchedSale.id || "")}">${needsAccept ? "✅ Aceptar venta / Elegir envío" : "🏷️ Ver Etiqueta / Envío"}</button>
+          </div>`;
+        }
+      }
       const metaHtml = m.type === "text"
         ? `<div class="bubble-meta"><span>${formatMsgHour(m.timestamp)}</span>${m.from_self ? renderMsgTick(m.status) : ""}</div>`
         : "";
-      return `<div class="bubble ${cls}">${escapeHtml(m.text)}${offerBtns}${metaHtml}</div>`;
+      return `<div class="bubble ${cls}">${escapeHtml(m.text)}${offerBtns}${saleBtn}${metaHtml}</div>`;
     })
     .join("");
+  $$("[data-chat-sale]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const rid = b.dataset.chatSale;
+      const tx = state.salesOngoing.find((s) => String(s.request_id || s.id) === String(rid));
+      if (tx) openSaleLabelModal(tx);
+    })
+  );
   $$("[data-offer-accept]").forEach((b) =>
     b.addEventListener("click", () => handleOfferAction(b.dataset.offerAccept, "accept"))
   );
@@ -2476,8 +2499,123 @@ function openOrderModal(orderId = null, asDuplicate = false) {
   $("#btn-ord-duplicate").classList.toggle("hidden", !isEdit);
   $("#btn-ord-delete").classList.toggle("hidden", !isEdit);
   syncOrderCategoryFields();
+  renderOrderPrintsBox(isEdit ? existing : null);
   openModal("order-modal");
 }
+
+function findSaleForConv(conv) {
+  const itemTitle = String(conv?.item?.title || "").toLowerCase().trim();
+  const buyer = String(conv?.with_user?.name || "").toLowerCase().trim();
+  return (state.salesOngoing || []).find((s) => {
+    const st = String(s.title || "").toLowerCase();
+    const sb = String(s.buyer || "").toLowerCase();
+    return (itemTitle && (st.includes(itemTitle) || itemTitle.includes(st))) && (!buyer || !sb || sb.includes(buyer.split(" ")[0]));
+  }) || (state.salesOngoing || []).find((s) => itemTitle && String(s.title || "").toLowerCase().includes(itemTitle));
+}
+
+async function renderOrderPrintsBox(existing) {
+  const box = $("#ord-prints-box");
+  const list = $("#ord-prints-list");
+  const sel = $("#ord-add-print-sel");
+  if (!box || !list || !sel) return;
+  if (!existing || (existing.category || "3d") !== "3d") {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  const prints = existing.linked_prints || [];
+  list.innerHTML = prints.length
+    ? prints
+        .map(
+          (p) => `
+          <div class="log-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div style="min-width:0;">
+              <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(p.task_name)}</div>
+              <div class="muted">🧵 ${p.grams} g · ⏱️ ${p.hours} h</div>
+            </div>
+            <button type="button" class="btn-dismiss-cold" data-rm-print="${escapeHtml(p.key)}" title="Quitar">✕</button>
+          </div>`
+        )
+        .join("")
+    : `<div class="muted small">Solo tiene datos manuales. Puedes sumar más impresiones abajo:</div>`;
+
+  list.querySelectorAll("[data-rm-print]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const res = await api(`orders3d/${encodeURIComponent(existing.id)}/remove-print`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: btn.dataset.rmPrint }),
+      });
+      if (res.ok && res.order) {
+        $("#ord-grams").value = res.order.grams;
+        $("#ord-hours").value = res.order.print_hours;
+        updateOrderLiveCalc();
+        renderOrderPrintsBox(res.order);
+        loadOrders3D();
+        showToast("Impresión quitada del pedido");
+      }
+    })
+  );
+
+  // Fill selector with current Bambulina print + Bambulina catalog
+  const opts = [];
+  if (state.bambuData?.task_name) {
+    opts.push({
+      task_name: state.bambuData.task_name,
+      grams: Math.round(state.bambuData.weight_g || 0),
+      hours: Number((state.bambuData.total_hours || state.bambuData.elapsed_h || 0).toFixed(1)),
+      label: `🖨️ Actual: ${state.bambuData.task_name} (${Math.round(state.bambuData.weight_g || 0)}g · ${Number((state.bambuData.total_hours || state.bambuData.elapsed_h || 0).toFixed(1))}h)`,
+    });
+  }
+  try {
+    const cat = await api("bambu/catalog");
+    if (cat.ok && Array.isArray(cat.items)) {
+      cat.items.forEach((it) => {
+        opts.push({
+          task_name: it.raw_task || it.title,
+          grams: it.grams || 0,
+          hours: it.hours || 0,
+          label: `📦 ${it.title} (${it.grams}g · ${it.hours}h)`,
+        });
+      });
+    }
+  } catch (_) {}
+  sel.innerHTML =
+    `<option value="">+ Sumar otra impresión (Bambulina / Catálogo)...</option>` +
+    opts.map((o, i) => `<option value="${i}">${escapeHtml(o.label)}</option>`).join("");
+  sel._opts = opts;
+}
+
+$("#btn-ord-add-print")?.addEventListener("click", async () => {
+  const sel = $("#ord-add-print-sel");
+  const idx = sel?.value;
+  const ordId = $("#ord-id").value.trim();
+  if (idx === "" || !ordId || !sel?._opts?.[Number(idx)]) {
+    return showToast("Elige una impresión de la lista");
+  }
+  const picked = sel._opts[Number(idx)];
+  const res = await api("bambu/link-order", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      order_id: ordId,
+      task_name: picked.task_name,
+      grams: picked.grams,
+      print_hours: picked.hours,
+    }),
+  });
+  if (res.ok && res.order) {
+    $("#ord-grams").value = res.order.grams;
+    $("#ord-hours").value = res.order.print_hours;
+    updateOrderLiveCalc();
+    renderOrderPrintsBox(res.order);
+    loadOrders3D();
+    loadBambu();
+    showToast(`✅ Sumado (+${picked.grams}g · +${picked.hours}h)`, 3500);
+  } else {
+    showToast(res.error || "No se pudo sumar la impresión");
+  }
+});
 
 $("#btn-new-order").addEventListener("click", () => openOrderModal(null));
 $("#order-back").addEventListener("click", () => closeModal("order-modal"));
@@ -4228,7 +4366,9 @@ async function openSaleLabelModal(tx) {
     ${tx.shipping_code ? `<div><strong>Código de envío:</strong> <code>${escapeHtml(tx.shipping_code)}</code></div>` : ""}
   `;
   const wpLink = $("#slabel-wp-link");
+  const isAccept = (tx.tracking_url || "").includes("/selling/accept") || /selecciona un m[eé]todo/i.test(tx.detail || "");
   wpLink.href = tx.tracking_url || "https://es.wallapop.com/app/sales";
+  wpLink.textContent = isAccept ? "✅ Aceptar venta y elegir envío ↗" : "🏷️ Abrir envío / QR en Wallapop ↗";
   $("#slabel-inpost-link").href = inpostUrlForSale(tx);
 
   const showQr = (url) => {
@@ -4257,6 +4397,17 @@ async function openSaleLabelModal(tx) {
 }
 
 $("#sale-label-back")?.addEventListener("click", () => closeModal("sale-label-modal"));
+$("#btn-slabel-paste")?.addEventListener("click", async () => {
+  try {
+    const txt = await navigator.clipboard.readText();
+    if (txt) {
+      $("#slabel-url-input").value = txt.trim();
+      $("#btn-slabel-save").click();
+    }
+  } catch {
+    showToast("Pega el enlace manualmente en la caja");
+  }
+});
 $("#btn-slabel-save")?.addEventListener("click", async () => {
   if (!activeSaleTx) return;
   const rid = activeSaleTx.request_id || activeSaleTx.id || "";

@@ -2564,7 +2564,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.13.0",
+            "version": "2.14.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -3746,6 +3746,8 @@ async def api_orders_3d_save(request: Request) -> JSONResponse:
         for i, existing in enumerate(orders):
             if existing.get("id") == record["id"]:
                 record["created_at"] = existing.get("created_at", now_ms)
+                if existing.get("linked_prints"):
+                    record["linked_prints"] = existing["linked_prints"]
                 orders[i] = record
                 found = True
                 break
@@ -5355,10 +5357,35 @@ async def api_bambu_link_order(request: Request) -> JSONResponse:
         if order_id:
             for o in data["orders"]:
                 if o.get("id") == order_id:
-                    if not o.get("grams") and grams > 0:
-                        o["grams"] = grams
-                    if not o.get("print_hours") and hours > 0:
-                        o["print_hours"] = hours
+                    prints = list(o.get("linked_prints") or [])
+                    if not prints and (float(o.get("grams") or 0) > 0 or float(o.get("print_hours") or 0) > 0):
+                        # Preserve any pre-existing manual grams/hours as Part 1
+                        prints.append(
+                            {
+                                "key": f"manual_{o.get('id')}",
+                                "task_name": str(o.get("title") or "Parte 1"),
+                                "grams": round(float(o.get("grams") or 0), 1),
+                                "hours": round(float(o.get("print_hours") or 0), 2),
+                            }
+                        )
+                    existing_p = next((p for p in prints if p.get("key") == key), None)
+                    if existing_p:
+                        if grams > 0:
+                            existing_p["grams"] = round(grams, 1)
+                        if hours > 0:
+                            existing_p["hours"] = round(hours, 2)
+                    else:
+                        prints.append(
+                            {
+                                "key": key,
+                                "task_name": task_name,
+                                "grams": round(grams, 1),
+                                "hours": round(hours, 2),
+                            }
+                        )
+                    o["linked_prints"] = prints
+                    o["grams"] = round(sum(float(p.get("grams") or 0) for p in prints), 1)
+                    o["print_hours"] = round(sum(float(p.get("hours") or 0) for p in prints), 2)
                     o["updated_at"] = now_ms
                     target_order = o
                     break
@@ -5378,8 +5405,16 @@ async def api_bambu_link_order(request: Request) -> JSONResponse:
                 "client": client_name,
                 "notes": notes or f"Ligado a Bambulina ({task_name})",
                 "price": price,
-                "grams": grams,
-                "print_hours": hours,
+                "grams": round(grams, 1),
+                "print_hours": round(hours, 2),
+                "linked_prints": [
+                    {
+                        "key": key,
+                        "task_name": task_name,
+                        "grams": round(grams, 1),
+                        "hours": round(hours, 2),
+                    }
+                ],
                 "labor_minutes": max(0.0, float(body.get("labor_minutes") or 10)),
                 "extra_cost": max(0.0, float(body.get("extra_cost") if body.get("extra_cost") is not None else rates.get("packaging_eur", 0.5))),
                 "status": "in_progress",
@@ -5411,6 +5446,33 @@ async def api_bambu_unlink_order(request: Request) -> JSONResponse:
 
     await anyio.to_thread.run_sync(_run)
     return JSONResponse({"ok": True})
+
+
+async def api_order_remove_print(request: Request) -> JSONResponse:
+    order_id = request.path_params["order_id"]
+    body = await request.json()
+    pkey = str(body.get("key") or "").strip()
+
+    def _run():
+        data = _load_orders_3d()
+        rates = data["rates"]
+        for o in data["orders"]:
+            if o.get("id") == order_id:
+                prints = [p for p in (o.get("linked_prints") or []) if p.get("key") != pkey]
+                o["linked_prints"] = prints
+                o["grams"] = round(sum(float(p.get("grams") or 0) for p in prints), 1)
+                o["print_hours"] = round(sum(float(p.get("hours") or 0) for p in prints), 2)
+                o["updated_at"] = int(time.time() * 1000)
+                _save_orders_3d(data)
+                links = _load_bambu_links()
+                if pkey in links and links[pkey] == order_id:
+                    links.pop(pkey, None)
+                    _save_bambu_links(links)
+                return {"ok": True, "order": _compute_order_metrics(o, rates)}, 200
+        return {"ok": False, "error": "Pedido no encontrado"}, 404
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
 
 
 # --- Multi-Profile Wallapop API & Hourly Cloner ---
@@ -5830,6 +5892,7 @@ routes = [
     Route("/api/orders3d/rates", api_orders_3d_rates, methods=["POST"]),
     Route("/api/orders3d/{order_id}", api_orders_3d_save, methods=["PUT"]),
     Route("/api/orders3d/{order_id}", api_orders_3d_delete, methods=["DELETE"]),
+    Route("/api/orders3d/{order_id}/remove-print", api_order_remove_print, methods=["POST"]),
     Route("/api/expenses", api_expense_save, methods=["POST"]),
     Route("/api/expenses/batch", api_expense_batch, methods=["POST"]),
     Route("/api/expenses/{exp_id}", api_expense_save, methods=["PUT"]),

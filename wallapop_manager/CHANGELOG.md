@@ -1,5 +1,10 @@
 # Historial de cambios
 
+## 2.14.0
+- **🖨️ Varias impresiones ligadas a un mismo pedido (piezas en 2+ partes):** al ligar una impresión a un pedido existente, o desde el editor del pedido, puedes sumar varias partes de Bambulina o del catálogo y se acumulan automáticamente todos los gramos, horas, coste real y beneficio neto.
+- **✅ Botón directo de venta en el chat:** en las conversaciones con venta nueva (*"Felicidades, ¡has hecho una venta!"*) sale ahora el botón **`✅ Aceptar venta / Elegir envío`** o **`🏷️ Ver Etiqueta / Envío`** directamente en el chat.
+- **📋 Botón rápido `Pegar` QR:** en el modal de Etiqueta para guardar el enlace `.png` del QR en 1 toque.
+
 ## 2.13.0
 - **📦 Ventas pendientes de envío debajo de Bambulina A1 (en Pedidos 3D):** muestra automáticamente todas las ventas en curso con su estado, comprador, días restantes y código de envío, y desaparecen solas al entregarse.
 - **🏷️ Modal de Etiqueta y Envío dentro de la propia app:** al pulsar `🏷️ Etiqueta` se abre dentro de la app con el estado, código de envío, enlace de Wallapop y visor de QR integrado (con autodetección y opción de guardar la URL del PNG de la etiqueta).

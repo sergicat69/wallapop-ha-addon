@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="FabricadoEn3D" />
-  <link rel="manifest" href="./manifest.json?v=2.13.0" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.13.0" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.13.0" />
+  <link rel="manifest" href="./manifest.json?v=2.14.0" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.14.0" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.14.0" />
   <title>FabricadoEn3D · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.13.0" />
+  <link rel="stylesheet" href="./static/style.css?v=2.14.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="FabricadoEn3D" class="brand-icon" />
         <div>
-          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.13.0</button></div>
+          <div class="brand-title">FabricadoEn3D <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.14.0</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -760,6 +760,17 @@
           <div><span>Beneficio neto:</span> <strong id="calc-profit" class="accent-txt">0,00 €</strong></div>
         </div>
 
+        <div id="ord-prints-box" class="ai-box hidden">
+          <div class="muted small"><strong>🖨️ Impresiones sumadas a este pedido:</strong></div>
+          <div id="ord-prints-list" class="log-list"></div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="ord-add-print-sel" style="flex:1;">
+              <option value="">+ Sumar otra impresión (Bambulina / Catálogo)...</option>
+            </select>
+            <button id="btn-ord-add-print" type="button" class="btn btn-secondary btn-compact">+ Sumar</button>
+          </div>
+        </div>
+
         <button type="submit" class="btn btn-orange btn-full">Guardar pedido</button>
         <button id="btn-ord-calendar" type="button" class="btn btn-secondary btn-full">📅 Agendar entrega en Google Calendar</button>
         <button id="btn-ord-duplicate" type="button" class="btn btn-secondary btn-full hidden">🔁 Duplicar pedido</button>
@@ -1112,6 +1123,7 @@
         <div class="muted small"><strong>📌 Guardar QR de etiqueta en la app:</strong> si Wallapop te abre la imagen PNG del QR, copia su enlace y pégalo aquí para verlo siempre dentro de esta app.</div>
         <div style="display:flex;gap:8px;">
           <input id="slabel-url-input" type="text" placeholder="https://wallapop-delivery-labels.wallapop.com/....png" />
+          <button id="btn-slabel-paste" type="button" class="btn btn-secondary btn-compact">📋 Pegar</button>
           <button id="btn-slabel-save" type="button" class="btn btn-primary btn-compact">Guardar</button>
         </div>
       </div>
@@ -1174,6 +1186,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.13.0"></script>
+  <script src="./static/app.js?v=2.14.0"></script>
 </body>
 </html>
