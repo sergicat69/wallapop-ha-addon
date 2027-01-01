@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.14.0";
+const CLIENT_VERSION = "2.15.0";
 
 const state = {
   profiles: [],
@@ -2238,6 +2238,7 @@ async function loadOrders3D() {
   updateDashboardSummary();
   renderMonthlyChart();
   renderOrders3D();
+  renderPrintQueue();
 }
 
 $("#dash-month-filter").addEventListener("change", () => {
@@ -2461,8 +2462,11 @@ function updateOrderLiveCalc() {
   const hours = isWeb ? 0 : Number($("#ord-hours").value || 0);
   const labor = Number($("#ord-labor").value || 0);
   const extra = Number($("#ord-extra").value || 0);
+  const filSel = $("#ord-filament-type");
+  const customFil = filSel?.options[filSel.selectedIndex]?.dataset?.price;
+  const filRate = customFil ? Number(customFil) : Number(r.filament_eur_kg || 11);
   const cost =
-    (grams / 1000) * Number(r.filament_eur_kg || 11) +
+    (grams / 1000) * filRate +
     hours * Number(r.electricity_eur_h || 0.06) +
     hours * Number(r.wear_eur_h || 0.15) +
     (labor / 60) * Number(r.labor_eur_h || 10) +
@@ -2475,6 +2479,7 @@ function updateOrderLiveCalc() {
 ["#ord-price", "#ord-grams", "#ord-hours", "#ord-labor", "#ord-extra"].forEach((sel) =>
   $(sel).addEventListener("input", updateOrderLiveCalc)
 );
+$("#ord-filament-type")?.addEventListener("change", updateOrderLiveCalc);
 
 function openOrderModal(orderId = null, asDuplicate = false) {
   const existing = orderId ? state.orders3d.find((x) => x.id === orderId) : null;
@@ -2491,6 +2496,9 @@ function openOrderModal(orderId = null, asDuplicate = false) {
   $("#ord-price").value = existing ? existing.price : "";
   $("#ord-grams").value = existing ? existing.grams : 0;
   $("#ord-hours").value = existing ? existing.print_hours : 0;
+  if ($("#ord-filament-type")) {
+    $("#ord-filament-type").value = existing?.filament_type || "";
+  }
   $("#ord-labor").value = existing ? existing.labor_minutes : 10;
   $("#ord-extra").value = existing ? existing.extra_cost : (state.rates3d.packaging_eur ?? 0.5);
   $("#ord-status").value = isEdit ? existing.status : "in_progress";
@@ -2753,6 +2761,8 @@ $("#order-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const id = $("#ord-id").value.trim();
   const isWeb = $("#ord-category").value === "web";
+  const filSel = $("#ord-filament-type");
+  const customFil = filSel?.options[filSel.selectedIndex]?.dataset?.price;
   const payload = {
     category: $("#ord-category").value,
     title: $("#ord-title").value.trim(),
@@ -2760,6 +2770,8 @@ $("#order-form").addEventListener("submit", async (e) => {
     price: Number($("#ord-price").value || 0),
     grams: isWeb ? 0 : Number($("#ord-grams").value || 0),
     print_hours: isWeb ? 0 : Number($("#ord-hours").value || 0),
+    filament_type: isWeb ? "" : (filSel?.value || ""),
+    filament_eur_kg: !isWeb && customFil ? Number(customFil) : null,
     labor_minutes: Number($("#ord-labor").value || 0),
     extra_cost: Number($("#ord-extra").value || 0),
     status: $("#ord-status").value,
@@ -3621,11 +3633,14 @@ async function loadBambu(showCam = false) {
     const linked = data.linked_order || null;
     const linkedHtml = linked
       ? `<div class="bambu-linked-strip">
-           <div>
+           <div style="min-width:0;">
              <strong>👤 Para: ${escapeHtml(linked.client || linked.title)}</strong>
              <div class="muted small">Venta: ${fmtEur(linked.price)} · Coste: ${fmtEur(linked.total_cost)} · <strong class="accent-txt">Beneficio: ${linked.profit >= 0 ? "+" : ""}${fmtEur(linked.profit)}</strong></div>
            </div>
-           <button type="button" id="btn-bambu-link" class="btn btn-secondary" style="padding:5px 8px;font-size:11px;">✏️</button>
+           <div style="display:flex;gap:5px;flex-shrink:0;">
+             <button type="button" id="btn-bambu-notify-buyer" class="btn btn-primary" style="padding:5px 8px;font-size:11px;" title="Avisar al comprador en Wallapop">📲 Avisar</button>
+             <button type="button" id="btn-bambu-link" class="btn btn-secondary" style="padding:5px 8px;font-size:11px;">✏️</button>
+           </div>
          </div>`
       : "";
 
@@ -3649,6 +3664,7 @@ async function loadBambu(showCam = false) {
 
     $("#btn-bambu-cam")?.addEventListener("click", () => loadBambu(!showCam));
     $("#btn-bambu-link")?.addEventListener("click", () => openBambuLinkModal(data));
+    $("#btn-bambu-notify-buyer")?.addEventListener("click", () => notifyBuyerFromOrder(linked));
   } catch (_) {}
 }
 
@@ -3714,6 +3730,75 @@ function renderHaHealth() {
       renderHaHealth();
     });
   });
+}
+
+function renderPrintQueue() {
+  const card = $("#dash-print-queue-card");
+  if (!card) return;
+  const pending = (state.orders3d || []).filter(
+    (o) =>
+      (o.category || "3d") === "3d" &&
+      o.status === "in_progress" &&
+      !(o.linked_prints && o.linked_prints.length) &&
+      Number(o.grams || 0) <= 0
+  );
+  if (!pending.length) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+  card.innerHTML =
+    `<div class="ha-health-row"><strong>🖨️ Pendientes de imprimir (${pending.length})</strong><span class="muted small">Sin impresión ligada</span></div>` +
+    pending
+      .map(
+        (o) => `
+        <div class="ha-health-row" style="padding-top:6px;border-top:1px solid var(--border);">
+          <div style="min-width:0;">
+            <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(o.title)}</div>
+            <div class="muted small">${o.client ? `👤 ${escapeHtml(o.client)} · ` : ""}${fmtEur(o.price)}</div>
+          </div>
+          ${state.bambuData?.task_name ? `<button type="button" class="btn btn-secondary btn-compact" data-pq-link="${escapeHtml(o.id)}">🖨️ Ligar</button>` : `<button type="button" class="btn btn-secondary btn-compact" data-pq-edit="${escapeHtml(o.id)}">Editar</button>`}
+        </div>`
+      )
+      .join("");
+  card.querySelectorAll("[data-pq-link]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      if (!state.bambuData) return;
+      openBambuLinkModal(state.bambuData);
+      const sel = $("#blink-existing-order");
+      if (sel) {
+        sel.value = btn.dataset.pqLink;
+        $("#blink-new-fields")?.classList.add("hidden");
+        updateBambuLinkCalc();
+      }
+    })
+  );
+  card.querySelectorAll("[data-pq-edit]").forEach((btn) =>
+    btn.addEventListener("click", () => openOrderModal(btn.dataset.pqEdit))
+  );
+}
+
+async function notifyBuyerFromOrder(order) {
+  if (!order) return;
+  const cName = String(order.client || "").toLowerCase().trim();
+  const oTitle = String(order.title || "").toLowerCase().trim();
+  const conv =
+    (state.conversations || []).find((c) => {
+      const wn = String(c.with_user?.name || "").toLowerCase();
+      const it = String(c.item?.title || "").toLowerCase();
+      return (cName && wn.includes(cName.split(" ")[0])) || (oTitle && (it.includes(oTitle) || oTitle.includes(it)));
+    }) || null;
+  if (!conv) {
+    return showToast("No se encontró el chat del comprador en la bandeja", 3500);
+  }
+  const msg = `¡Hola${order.client ? ` ${order.client.split(" ")[0]}` : ""}! Ya tengo tu pieza recién impresa, la preparo y te la envío enseguida 📦😊`;
+  if (!confirm(`¿Enviar este aviso al chat de ${conv.with_user?.name}?\n\n"${msg}"`)) return;
+  const res = await api(`conversations/${encodeURIComponent(conv.id)}/reply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: msg, profile_id: conv.profile_id || "primary" }),
+  });
+  showToast(res.ok ? `📲 Aviso enviado a ${conv.with_user?.name} ✓` : (res.error || "Error enviando mensaje"), 4000);
 }
 
 async function loadHaHealth() {

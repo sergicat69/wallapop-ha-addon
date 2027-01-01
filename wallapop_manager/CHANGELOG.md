@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2.15.0
+- **🤖 Auto-crear Pedido 3D al entrar una venta nueva:** cada venta nueva en Wallapop crea automáticamente su Pedido 3D en `En curso` (con comprador y precio) listo para ligar a Bambulina.
+- **🖨️ Cola de piezas por imprimir:** nueva tarjeta en `Pedidos 3D` con los pedidos en curso que aún no tienen impresión ligada en Bambulina, con botón `🖨️ Ligar` en 1 toque.
+- **📲 Avisar al cliente en 1 toque:** botón `📲 Avisar` junto al pedido ligado en Bambulina para mandarle al instante por el chat que su pieza ya está impresa.
+- **🧵 Selector de filamento en Pedidos 3D:** elige entre PLA Basic, PLA Matte, PLA Silk+, PETG HF, Madera/Mármol o TPU 95A para calcular el coste exacto por kg.
+
 ## 2.14.0
 - **🖨️ Varias impresiones ligadas a un mismo pedido (piezas en 2+ partes):** al ligar una impresión a un pedido existente, o desde el editor del pedido, puedes sumar varias partes de Bambulina o del catálogo y se acumulan automáticamente todos los gramos, horas, coste real y beneficio neto.
 - **✅ Botón directo de venta en el chat:** en las conversaciones con venta nueva (*"Felicidades, ¡has hecho una venta!"*) sale ahora el botón **`✅ Aceptar venta / Elegir envío`** o **`🏷️ Ver Etiqueta / Envío`** directamente en el chat.

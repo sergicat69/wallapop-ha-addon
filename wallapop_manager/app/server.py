@@ -2564,7 +2564,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.14.0",
+            "version": "2.15.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -3516,7 +3516,8 @@ def _compute_order_metrics(order: dict[str, Any], rates: dict[str, float]) -> di
         c_wear = 0.0
         c_labor = 0.0
     else:
-        c_fil = (grams / 1000.0) * float(rates.get("filament_eur_kg", 11.0))
+        fil_rate = float(order.get("filament_eur_kg") or rates.get("filament_eur_kg", 11.0))
+        c_fil = (grams / 1000.0) * fil_rate
         c_elec = print_h * float(rates.get("electricity_eur_h", 0.06))
         c_wear = print_h * float(rates.get("wear_eur_h", 0.15))
         c_labor = (labor_min / 60.0) * float(rates.get("labor_eur_h", 10.0))
@@ -3735,6 +3736,8 @@ async def api_orders_3d_save(request: Request) -> JSONResponse:
             "price": max(0.0, float(body.get("price") or 0)),
             "grams": max(0.0, float(body.get("grams") or 0)),
             "print_hours": max(0.0, float(body.get("print_hours") or 0)),
+            "filament_type": str(body.get("filament_type") or "").strip(),
+            "filament_eur_kg": float(body["filament_eur_kg"]) if body.get("filament_eur_kg") not in (None, "", 0, "0") else None,
             "labor_minutes": max(0.0, float(body.get("labor_minutes") or 0)),
             "extra_cost": max(0.0, float(body.get("extra_cost") or 0)),
             "status": status_val,
@@ -3748,6 +3751,8 @@ async def api_orders_3d_save(request: Request) -> JSONResponse:
                 record["created_at"] = existing.get("created_at", now_ms)
                 if existing.get("linked_prints"):
                     record["linked_prints"] = existing["linked_prints"]
+                if existing.get("sale_id"):
+                    record["sale_id"] = existing["sale_id"]
                 orders[i] = record
                 found = True
                 break
@@ -4644,6 +4649,51 @@ def _auto_mark_order_delivered_sync(sale_title: str, buyer_name: str = "") -> bo
     return changed
 
 
+def _auto_create_order_for_sale_sync(sale: dict[str, Any]) -> bool:
+    sid = str(sale.get("request_id") or sale.get("id") or "").strip()
+    title = str(sale.get("title") or "").strip()
+    buyer = str(sale.get("buyer") or "").strip()
+    if not sid or not title:
+        return False
+    m_price = re.search(r"[\d.]+", str(sale.get("price") or "").replace(",", "."))
+    price_val = round(float(m_price.group(0)), 2) if m_price else 0.0
+    data = _load_orders_3d()
+    norm_t = re.sub(r"\s+", " ", title.lower())
+    norm_b = re.sub(r"\s+", " ", buyer.lower())
+    for o in data.get("orders") or []:
+        if o.get("sale_id") == sid:
+            return False
+        if o.get("status") != "cancelled":
+            ot = re.sub(r"\s+", " ", str(o.get("title") or "").strip().lower())
+            oc = re.sub(r"\s+", " ", str(o.get("client") or "").strip().lower())
+            if ot == norm_t and (not norm_b or not oc or oc == norm_b):
+                o["sale_id"] = sid
+                _save_orders_3d(data)
+                return False
+    now_ms = int(time.time() * 1000)
+    data.setdefault("orders", []).append(
+        {
+            "id": secrets.token_hex(6),
+            "sale_id": sid,
+            "category": "3d",
+            "title": title,
+            "client": buyer,
+            "notes": f"Venta automática Wallapop ({sale.get('profile_name') or 'Principal'})",
+            "price": price_val,
+            "grams": 0,
+            "print_hours": 0,
+            "labor_minutes": 10,
+            "extra_cost": float(data["rates"].get("packaging_eur", 0.5)),
+            "status": "in_progress",
+            "paid": False,
+            "created_at": now_ms,
+            "updated_at": now_ms,
+        }
+    )
+    _save_orders_3d(data)
+    return True
+
+
 def _check_sales_shipping_sync() -> None:
     try:
         prev: dict[str, Any] = {}
@@ -4674,9 +4724,12 @@ def _check_sales_shipping_sync() -> None:
                 old = known.get(sid)
                 curr[sid] = {"sig": sig, "done": False}
                 if seeded and (not old or old.get("sig") != sig):
+                    created_ord = _auto_create_order_for_sale_sync(s) if not old else False
                     _notify_all_sync(
                         f"📦 Venta en curso · {s.get('title')}",
-                        f"{s.get('detail') or 'Actualización de envío'}" + (f" · Comprador: {s['buyer']}" if s.get("buyer") else ""),
+                        f"{s.get('detail') or 'Actualización de envío'}"
+                        + (f" · Comprador: {s['buyer']}" if s.get("buyer") else "")
+                        + (" · Pedido 3D creado ✓" if created_ord else ""),
                     )
 
             for s in completed[:25]:
