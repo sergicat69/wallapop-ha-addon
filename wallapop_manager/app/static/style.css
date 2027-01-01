@@ -978,3 +978,50 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 }
 .power-summary > div { display: flex; flex-direction: column; gap: 2px; }
 .power-summary strong { font-size: 15px; }
+
+.item-view-btn {
+  display: inline-block;
+  margin-top: 7px;
+  width: 100%;
+  text-align: center;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-decoration: none;
+  background: rgba(19, 193, 172, 0.14);
+  color: var(--accent);
+  border: 1px solid rgba(19, 193, 172, 0.35);
+}
+.profile-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #06211e;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+.prof-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+.bambu-linked-strip {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(19, 193, 172, 0.14);
+  border: 1px solid rgba(19, 193, 172, 0.45);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}

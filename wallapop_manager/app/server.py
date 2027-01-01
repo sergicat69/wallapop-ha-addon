@@ -391,11 +391,115 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-# --- Wallapop helpers ---
+# --- Wallapop Multi-Profile helpers ---
 
-def _get_client() -> Wallapop:
-    client, _ = build_client(required=True)
-    return client
+WP_PROFILES_PATH = DATA_DIR / "wp_profiles.json"
+_PROFILE_CLIENT_LOCK = threading.RLock()
+_PROFILE_CLIENT_CACHE: dict[str, tuple[float, Wallapop]] = {}
+_PROFILE_COLORS = ["#13c1ac", "#9b7bff", "#ff8c24", "#38bdf8", "#f472b6", "#34d399"]
+
+
+def _load_wp_profiles_raw() -> list[dict[str, Any]]:
+    try:
+        if WP_PROFILES_PATH.exists():
+            data = json.loads(WP_PROFILES_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _save_wp_profiles_raw(profiles: list[dict[str, Any]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WP_PROFILES_PATH.write_text(json.dumps(profiles, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        os.chmod(WP_PROFILES_PATH, 0o600)
+    except Exception:
+        pass
+
+
+def _get_profiles() -> list[dict[str, Any]]:
+    saved = _load_wp_profiles_raw()
+    has_primary = any(p.get("id") == "primary" for p in saved)
+    if not has_primary:
+        saved.insert(
+            0,
+            {
+                "id": "primary",
+                "name": "Principal",
+                "color": _PROFILE_COLORS[0],
+                "enabled": True,
+                "is_primary": True,
+            },
+        )
+    return saved
+
+
+def _active_profiles() -> list[dict[str, Any]]:
+    profs = [p for p in _get_profiles() if p.get("enabled", True)]
+    return profs or _get_profiles()[:1]
+
+
+def _invalidate_profile_client(profile_id: str | None = None) -> None:
+    if profile_id:
+        _PROFILE_CLIENT_CACHE.pop(profile_id, None)
+    else:
+        _PROFILE_CLIENT_CACHE.clear()
+
+
+def _snapshot_default_wp_files() -> dict[str, bytes | None]:
+    cfg_dir = Path.home() / ".config" / "wallapop-mcp"
+    snap: dict[str, bytes | None] = {}
+    for fname in ("session.json", "credentials.json"):
+        p = cfg_dir / fname
+        snap[fname] = p.read_bytes() if p.exists() else None
+    return snap
+
+
+def _restore_default_wp_files(snap: dict[str, bytes | None]) -> None:
+    cfg_dir = Path.home() / ".config" / "wallapop-mcp"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    for fname, raw in snap.items():
+        p = cfg_dir / fname
+        if raw is None:
+            p.unlink(missing_ok=True)
+        else:
+            p.write_bytes(raw)
+
+
+def _get_client(profile_id: str | None = None) -> Wallapop:
+    pid = str(profile_id or "primary").strip() or "primary"
+    now = time.time()
+    cached = _PROFILE_CLIENT_CACHE.get(pid)
+    if cached and (now - cached[0]) < 240:
+        return cached[1]
+    with _PROFILE_CLIENT_LOCK:
+        cached = _PROFILE_CLIENT_CACHE.get(pid)
+        if cached and (now - cached[0]) < 240:
+            return cached[1]
+        if pid == "primary":
+            client, _ = build_client(required=True)
+            _PROFILE_CLIENT_CACHE[pid] = (now, client)
+            return client
+        prof = next((p for p in _get_profiles() if p.get("id") == pid), None)
+        if not prof:
+            raise SessionError(f"Perfil '{pid}' no encontrado")
+        snap = _snapshot_default_wp_files()
+        try:
+            clear_session()
+            clear_credentials()
+            if prof.get("auth_type") == "cookies" and isinstance(prof.get("cookies"), dict):
+                save_session(prof["cookies"])
+            elif prof.get("auth_type") == "credentials" and isinstance(prof.get("credentials"), dict):
+                save_credentials(prof["credentials"])
+            else:
+                raise SessionError(f"El perfil '{prof.get('name', pid)}' no tiene sesión guardada")
+            client, _ = build_client(required=True)
+            _PROFILE_CLIENT_CACHE[pid] = (now, client)
+            return client
+        finally:
+            _restore_default_wp_files(snap)
 
 
 def _json_from_resp(resp: Any) -> dict[str, Any]:
@@ -1237,26 +1341,99 @@ def _save_scheduled_jobs(jobs: list[dict[str, Any]]) -> None:
 
 
 def _execute_scheduled_job_sync(job: dict[str, Any]) -> tuple[bool, str]:
-    photo_paths = [p for p in (job.get("photo_paths") or []) if Path(p).exists()]
-    if not photo_paths:
-        return False, "No se encontraron las fotos guardadas del anuncio."
+    tmp_dir: Path | None = None
     try:
-        client = _get_client()
-        resp = client.publish(
-            photo_paths=photo_paths,
-            title=str(job.get("title", "")),
-            price=float(job.get("price", 0)),
-            category_leaf_id=str(job.get("category_leaf_id", "10088")),
-            condition=str(job.get("condition", "good")),
-            description=str(job.get("description", "")),
-            max_weight_kg=int(job.get("max_weight_kg", 1)),
-            shipping_allowed=bool(job.get("shipping_allowed", True)),
-        )
-        if resp.ok:
-            return True, "Publicado correctamente"
-        return False, resp.error_reason or f"HTTP {resp.status}"
+        # Support lazy cloning from another profile (scheduled hourly cloner)
+        clone_src_pid = str(job.get("clone_source_profile_id") or "").strip()
+        clone_item_id = str(job.get("clone_source_item_id") or "").strip()
+        title = str(job.get("title", ""))[:50]
+        price_val = float(job.get("price", 0))
+        category_leaf_id = str(job.get("category_leaf_id", "10088"))
+        condition = str(job.get("condition", "good")) or "good"
+        description = str(job.get("description", ""))[:640]
+        max_weight_kg = int(job.get("max_weight_kg", 1))
+        shipping_allowed = bool(job.get("shipping_allowed", True))
+
+        photo_paths = [p for p in (job.get("photo_paths") or []) if Path(p).exists()]
+        if not photo_paths and clone_src_pid and clone_item_id:
+            src_client = _get_client(clone_src_pid)
+            it = src_client.item(clone_item_id, authed=True)
+            title = (title or str(getattr(it, "title", "") or ""))[:50]
+            description = (description or str(getattr(it, "description", "") or ""))[:640]
+            if not price_val:
+                price_val = float(getattr(it, "price", 0) or 0)
+            cat_from_it = getattr(it, "category", None) or getattr(it, "category_id", None)
+            if cat_from_it:
+                category_leaf_id = str(cat_from_it)
+            cond_from_it = getattr(it, "condition", None)
+            if cond_from_it:
+                condition = str(cond_from_it)
+            shipping_allowed = bool(getattr(it, "shippable", True))
+
+            img_urls: list[str] = []
+            for img in (getattr(it, "images", None) or [])[:10]:
+                if isinstance(img, str) and img.startswith("http"):
+                    img_urls.append(img)
+                elif isinstance(img, dict):
+                    urls_dict = img.get("urls") if isinstance(img.get("urls"), dict) else img
+                    u = urls_dict.get("original") or urls_dict.get("xlarge") or urls_dict.get("large") or urls_dict.get("medium") or ""
+                    if u:
+                        img_urls.append(str(u))
+            if not img_urls:
+                return False, "El anuncio origen no tiene fotos descargables."
+            tmp_dir = Path(tempfile.mkdtemp(prefix="wp_clone_"))
+            for idx, u in enumerate(img_urls):
+                req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    raw_img = resp.read()
+                if raw_img:
+                    dest = tmp_dir / f"clone_{idx}.jpg"
+                    dest.write_bytes(raw_img)
+                    photo_paths.append(str(dest))
+
+        if not photo_paths:
+            return False, "No se encontraron las fotos guardadas del anuncio."
+
+        target_pids = job.get("target_profiles") or []
+        if isinstance(target_pids, str):
+            target_pids = [p["id"] for p in _active_profiles()] if target_pids == "all" else [x.strip() for x in target_pids.split(",") if x.strip()]
+        if not target_pids:
+            target_pids = [str(job.get("target_profile_id") or "primary")]
+
+        ok_count = 0
+        errs: list[str] = []
+        for pid in target_pids:
+            try:
+                client = _get_client(pid)
+                resp = client.publish(
+                    photo_paths=photo_paths,
+                    title=title,
+                    price=price_val,
+                    category_leaf_id=category_leaf_id,
+                    condition=condition,
+                    description=description,
+                    max_weight_kg=max_weight_kg,
+                    shipping_allowed=shipping_allowed,
+                )
+                if resp.ok:
+                    ok_count += 1
+                else:
+                    errs.append(f"{pid}: {resp.error_reason or f'HTTP {resp.status}'}")
+            except Exception as exc:
+                errs.append(f"{pid}: {exc}")
+
+        if ok_count > 0:
+            _invalidate_items_cache()
+            msg = f"Publicado en {ok_count}/{len(target_pids)} perfil(es)"
+            if errs:
+                msg += f" (avisos: {'; '.join(errs)[:120]})"
+            return True, msg
+        return False, "; ".join(errs)[:200] or "Error publicando"
     except Exception as exc:
         return False, str(exc)
+    finally:
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _check_scheduled_jobs_sync() -> None:
@@ -1276,17 +1453,13 @@ def _check_scheduled_jobs_sync() -> None:
             changed = True
             if ok:
                 shutil.rmtree(SCHEDULED_DIR / job["id"], ignore_errors=True)
-                _notify_all_sync(
-                    "🎉 Anuncio publicado automáticamente",
-                    f"{job.get('title', 'Artículo')} ({job.get('price', '')} €) ya está en Wallapop.",
-                )
             else:
                 _notify_all_sync(
                     "⚠️ Error en publicación programada",
                     f"{job.get('title', 'Artículo')}: {msg[:120]}",
                 )
     if changed:
-        _save_scheduled_jobs(jobs[-30:])
+        _save_scheduled_jobs(jobs[-120:])
 
 
 def _build_weekly_summary_sync() -> tuple[str, str]:
@@ -1545,11 +1718,6 @@ def _run_auto_republish_once_sync(force: bool = False) -> dict[str, Any]:
             },
         )
         _save_republish_state(st)
-        if res.get("ok"):
-            _notify_all_sync(
-                "🚀 Anuncio resubido arriba",
-                f"«{res.get('title') or orig_title}» (llevaba {age_days} días) ya está arriba del todo en Wallapop.",
-            )
         return res
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -1864,11 +2032,20 @@ def _check_bambu_alerts_sync() -> None:
             )
         if prev_status in ("running", "printing", "prepare") and cur_status in ("finish", "finished", "idle") and int(b.get("progress") or 0) >= 99:
             w = b.get("weight_g") or 0
-            _notify_all_sync(
-                f"✅ ¡Impresión terminada! · {task_name}",
-                f"Bambulina ha terminado «{task_name}» ({w:.0f} g). Ya puedes avisar al cliente o pasarla a Pedido 3D.",
-                alexa_text=f"Bambulina ha terminado de imprimir {task_name}.",
-            )
+            linked = _get_bambu_linked_order_sync(task_name)
+            if linked:
+                c_name = linked.get("client") or "Cliente"
+                _notify_all_sync(
+                    f"✅ ¡Pedido listo para {c_name}! · {task_name}",
+                    f"Bambulina terminó «{task_name}» ({w:.0f} g) · Venta: {linked.get('price', 0):.2f} € · Coste: {linked.get('total_cost', 0):.2f} € · Beneficio: +{linked.get('profit', 0):.2f} €.",
+                    alexa_text=f"Bambulina ha terminado el pedido de {c_name}, {task_name}.",
+                )
+            else:
+                _notify_all_sync(
+                    f"✅ ¡Impresión terminada! · {task_name}",
+                    f"Bambulina ha terminado «{task_name}» ({w:.0f} g). Ya puedes avisar al cliente o pasarla a Pedido 3D.",
+                    alexa_text=f"Bambulina ha terminado de imprimir {task_name}.",
+                )
 
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -1884,6 +2061,44 @@ def _check_bambu_alerts_sync() -> None:
 
 BAMBU_CATALOG_PATH = DATA_DIR / "bambu_catalog.json"
 BAMBU_CATALOG_IMG_DIR = DATA_DIR / "bambu_catalog_imgs"
+BAMBU_LINKS_PATH = DATA_DIR / "bambu_print_links.json"
+
+
+def _norm_task_key(task_name: str) -> str:
+    clean = re.sub(r"\.(gcode\.3mf|3mf|gcode)$", "", str(task_name or ""), flags=re.I).replace("_", " ").strip()
+    return re.sub(r"\s+", " ", clean.lower())
+
+
+def _load_bambu_links() -> dict[str, str]:
+    try:
+        if BAMBU_LINKS_PATH.exists():
+            d = json.loads(BAMBU_LINKS_PATH.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def _save_bambu_links(links: dict[str, str]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    BAMBU_LINKS_PATH.write_text(json.dumps(links, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _get_bambu_linked_order_sync(task_name: str) -> dict[str, Any] | None:
+    key = _norm_task_key(task_name)
+    if not key:
+        return None
+    links = _load_bambu_links()
+    oid = links.get(key)
+    if not oid:
+        return None
+    data = _load_orders_3d()
+    rates = data["rates"]
+    for o in data["orders"]:
+        if o.get("id") == oid:
+            return _compute_order_metrics(o, rates)
+    return None
 
 
 def _load_bambu_catalog() -> list[dict[str, Any]]:
@@ -2345,7 +2560,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.10.4",
+            "version": "2.11.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -2640,71 +2855,92 @@ async def api_session_logout(request: Request) -> JSONResponse:
 async def api_inbox(request: Request) -> JSONResponse:
     def _run():
         try:
-            client = _get_client()
-            resp = client.inbox()
-            if not resp.ok or not isinstance(resp.data, dict):
-                return {"ok": False, "error": resp.error_reason or f"Wallapop devolvió HTTP {resp.status}"}, 400
-            data = resp.data
             read_map = _load_read_chats()
             dismissed = set(_dismissed_cold())
-            convs = []
+            convs: list[dict[str, Any]] = []
             unread_total = 0
-            for c in data.get("conversations", []):
-                msgs = (c.get("messages") or {}).get("messages") or []
-                last = msgs[0] if msgs else {}
-                item = c.get("item") or {}
-                user = c.get("with_user") or {}
-                price = item.get("price") or {}
-                cid = str(c.get("hash") or "")
-                last_id = str(last.get("id") or "")
-                from_self = bool(last.get("from_self", False))
-                raw_unread = int(c.get("unread_messages", 0) or 0)
-                if from_self or (last_id and read_map.get(cid) == last_id) or read_map.get(cid) == "self_replied":
-                    eff_unread = 0
-                else:
-                    eff_unread = raw_unread
-                unread_total += eff_unread
-                last_txt_low = str(last.get("text", "") or "").lower()
-                is_hot = (not from_self) and bool(
-                    re.search(
-                        r"\b(hoy|ahora|env[ií]o|comprar|compro|quedar|quedo|me lo quedo|recoger|bizum|oferta|cu[aá]ndo|direcci[oó]n|trato|paso a por|lo quiero)\b",
-                        last_txt_low,
+            profiles = _active_profiles()
+            errors: list[str] = []
+
+            for prof in profiles:
+                pid = str(prof["id"])
+                pname = str(prof.get("name") or pid)
+                pcolor = str(prof.get("color") or "#13c1ac")
+                try:
+                    client = _get_client(pid)
+                    resp = client.inbox()
+                    if not resp.ok or not isinstance(resp.data, dict):
+                        errors.append(f"{pname}: {resp.error_reason or f'HTTP {resp.status}'}")
+                        continue
+                    data = resp.data
+                except Exception as exc:
+                    errors.append(f"{pname}: {exc}")
+                    continue
+
+                for c in data.get("conversations", []):
+                    msgs = (c.get("messages") or {}).get("messages") or []
+                    last = msgs[0] if msgs else {}
+                    item = c.get("item") or {}
+                    user = c.get("with_user") or {}
+                    price = item.get("price") or {}
+                    cid = str(c.get("hash") or "")
+                    last_id = str(last.get("id") or "")
+                    from_self = bool(last.get("from_self", False))
+                    raw_unread = int(c.get("unread_messages", 0) or 0)
+                    if from_self or (last_id and read_map.get(cid) == last_id) or read_map.get(cid) == "self_replied":
+                        eff_unread = 0
+                    else:
+                        eff_unread = raw_unread
+                    unread_total += eff_unread
+                    last_txt_low = str(last.get("text", "") or "").lower()
+                    is_hot = (not from_self) and bool(
+                        re.search(
+                            r"\b(hoy|ahora|env[ií]o|comprar|compro|quedar|quedo|me lo quedo|recoger|bizum|oferta|cu[aá]ndo|direcci[oó]n|trato|paso a por|lo quiero)\b",
+                            last_txt_low,
+                        )
                     )
-                )
-                convs.append(
-                    {
-                        "id": cid,
-                        "unread": eff_unread,
-                        "hot_lead": is_hot,
-                        "dismissed_cold": cid in dismissed,
-                        "with_user": {
-                            "name": user.get("name", "Usuario"),
-                            "image_url": user.get("image_url", ""),
-                            "rating": user.get("rating_average"),
-                        },
-                        "item": {
-                            "id": item.get("hash"),
-                            "title": item.get("title", "Artículo"),
-                            "price": price.get("amount"),
-                            "currency": price.get("currency", "EUR"),
-                            "status": item.get("status"),
-                            "image_url": item.get("image_url", ""),
-                            "is_mine": item.get("is_mine", False),
-                        },
-                        "last_message": {
-                            "id": last_id,
-                            "text": last.get("text", ""),
-                            "from_self": from_self,
-                            "timestamp": last.get("timestamp", 0),
-                            "type": last.get("type", "text"),
-                            "status": str(last.get("status") or last.get("state") or "").lower(),
-                        },
-                    }
-                )
+                    convs.append(
+                        {
+                            "id": cid,
+                            "profile_id": pid,
+                            "profile_name": pname,
+                            "profile_color": pcolor,
+                            "unread": eff_unread,
+                            "hot_lead": is_hot,
+                            "dismissed_cold": cid in dismissed,
+                            "with_user": {
+                                "name": user.get("name", "Usuario"),
+                                "image_url": user.get("image_url", ""),
+                                "rating": user.get("rating_average"),
+                            },
+                            "item": {
+                                "id": item.get("hash"),
+                                "title": item.get("title", "Artículo"),
+                                "price": price.get("amount"),
+                                "currency": price.get("currency", "EUR"),
+                                "status": item.get("status"),
+                                "image_url": item.get("image_url", ""),
+                                "is_mine": item.get("is_mine", False),
+                            },
+                            "last_message": {
+                                "id": last_id,
+                                "text": last.get("text", ""),
+                                "from_self": from_self,
+                                "timestamp": last.get("timestamp", 0),
+                                "type": last.get("type", "text"),
+                                "status": str(last.get("status") or last.get("state") or "").lower(),
+                            },
+                        }
+                    )
+
+            convs.sort(key=lambda x: int((x.get("last_message") or {}).get("timestamp") or 0), reverse=True)
+            if not convs and errors and len(errors) >= len(profiles):
+                return {"ok": False, "error": "; ".join(errors[:2])}, 400
             return {
                 "ok": True,
                 "unread_total": unread_total,
                 "conversations": convs,
+                "profiles_count": len(profiles),
             }, 200
         except SessionError as exc:
             return {"ok": False, "error": str(exc)}, 401
@@ -2717,10 +2953,11 @@ async def api_inbox(request: Request) -> JSONResponse:
 
 async def api_conversation(request: Request) -> JSONResponse:
     conv_id = request.path_params["conv_id"]
+    profile_id = str(request.query_params.get("profile_id") or "primary").strip()
 
     def _run():
         try:
-            client = _get_client()
+            client = _get_client(profile_id)
             resp = client.conversation_thread(conv_id)
             if not resp.ok:
                 return {"ok": False, "error": resp.error_reason or f"HTTP {resp.status}"}, 400
@@ -2762,12 +2999,13 @@ async def api_reply(request: Request) -> JSONResponse:
     conv_id = request.path_params["conv_id"]
     body = await request.json()
     text = str(body.get("message", "")).strip()
+    profile_id = str(body.get("profile_id") or "primary").strip()
     if not text:
         return JSONResponse({"ok": False, "error": "El mensaje no puede estar vacío."}, status_code=400)
 
     def _run():
         try:
-            client = _get_client()
+            client = _get_client(profile_id)
             report: dict[str, Any] = {}
             resp = client.reply_to_conversation(conv_id, text, report=report)
             ok = bool(resp.ok)
@@ -2790,12 +3028,13 @@ async def api_offer_respond(request: Request) -> JSONResponse:
     offer_id = request.path_params["offer_id"]
     body = await request.json()
     action = str(body.get("action") or "").strip().lower()
+    profile_id = str(body.get("profile_id") or "primary").strip()
     if action not in ("accept", "decline"):
         return JSONResponse({"ok": False, "error": "Acción inválida (accept/decline)"}, status_code=400)
 
     def _run():
         try:
-            client = _get_client()
+            client = _get_client(profile_id)
             resp = client.offer_response(offer_id, action)
             return _json_from_resp(resp), (200 if resp.ok else 400)
         except Exception as exc:
@@ -2808,6 +3047,7 @@ async def api_offer_respond(request: Request) -> JSONResponse:
 async def api_offer_counter(request: Request) -> JSONResponse:
     offer_id = request.path_params["offer_id"]
     body = await request.json()
+    profile_id = str(body.get("profile_id") or "primary").strip()
     try:
         amount = float(body.get("amount"))
     except Exception:
@@ -2815,7 +3055,7 @@ async def api_offer_counter(request: Request) -> JSONResponse:
 
     def _run():
         try:
-            client = _get_client()
+            client = _get_client(profile_id)
             resp = client.counter_offer(offer_id, amount)
             return _json_from_resp(resp), (200 if resp.ok else 400)
         except Exception as exc:
@@ -3652,6 +3892,7 @@ async def api_scheduled_create(request: Request) -> JSONResponse:
     shipping_allowed = str(form.get("shipping_allowed", "true")).lower() in ("true", "1", "yes", "on")
     max_weight_kg = int(str(form.get("max_weight_kg", "1") or "1"))
     publish_at = str(form.get("publish_at", "")).strip()
+    target_profiles = str(form.get("target_profiles", "all") or "all").strip()
 
     if not title or not price_raw or not publish_at:
         return JSONResponse({"ok": False, "error": "Título, precio y fecha/hora son obligatorios."}, status_code=400)
@@ -3700,6 +3941,7 @@ async def api_scheduled_create(request: Request) -> JSONResponse:
         "publish_at_ts": publish_ts,
         "photos_count": len(photo_paths),
         "photo_paths": photo_paths,
+        "target_profiles": target_profiles,
         "status": "pending",
         "created_at": int(time.time() * 1000),
     }
@@ -3886,6 +4128,10 @@ async def api_items(request: Request) -> JSONResponse:
                                 or ""
                             )
                         created_ms, age_days = _parse_created_at_ms(getattr(it, "created_at", ""))
+                        item_url = str(getattr(it, "url", "") or "").strip()
+                        web_slug = str(getattr(it, "web_slug", "") or "").strip()
+                        if not item_url and web_slug:
+                            item_url = f"https://es.wallapop.com/item/{web_slug}"
                         items_out.append(
                             {
                                 "id": getattr(it, "id", None) or getattr(it, "item_id", ""),
@@ -3896,7 +4142,7 @@ async def api_items(request: Request) -> JSONResponse:
                                 "reserved": bool(getattr(it, "reserved", False)),
                                 "sold": bool(getattr(it, "sold", False)),
                                 "image_url": img_url,
-                                "url": getattr(it, "url", ""),
+                                "url": item_url,
                                 "category_id": getattr(it, "category", None) or getattr(it, "category_id", None),
                                 "condition": getattr(it, "condition", ""),
                                 "created_at": str(getattr(it, "created_at", "") or ""),
@@ -4416,21 +4662,47 @@ async def api_publish_item(request: Request) -> JSONResponse:
             return JSONResponse({"ok": False, "error": "No se recibieron imágenes válidas."}, status_code=400)
 
         price_val = float(price_raw)
+        target_raw = str(form.get("target_profiles", "all") or "all").strip()
 
         def _run():
             try:
-                client = _get_client()
-                resp = client.publish(
-                    photo_paths=photo_paths,
-                    title=title,
-                    price=price_val,
-                    category_leaf_id=category_leaf_id,
-                    condition=condition,
-                    description=description,
-                    max_weight_kg=max_weight_kg,
-                    shipping_allowed=shipping_allowed,
-                )
-                return _json_from_resp(resp), (200 if resp.ok else 400)
+                if target_raw == "all":
+                    targets = _active_profiles()
+                else:
+                    wanted = {x.strip() for x in target_raw.split(",") if x.strip()}
+                    targets = [p for p in _get_profiles() if p["id"] in wanted] or _active_profiles()
+                ok_profs: list[str] = []
+                errs: list[str] = []
+                last_resp = None
+                for prof in targets:
+                    try:
+                        client = _get_client(prof["id"])
+                        resp = client.publish(
+                            photo_paths=photo_paths,
+                            title=title,
+                            price=price_val,
+                            category_leaf_id=category_leaf_id,
+                            condition=condition,
+                            description=description,
+                            max_weight_kg=max_weight_kg,
+                            shipping_allowed=shipping_allowed,
+                        )
+                        last_resp = resp
+                        if resp.ok:
+                            ok_profs.append(prof.get("name") or prof["id"])
+                        else:
+                            errs.append(f"{prof.get('name') or prof['id']}: {resp.error_reason or f'HTTP {resp.status}'}")
+                    except Exception as exc:
+                        errs.append(f"{prof.get('name') or prof['id']}: {exc}")
+                if ok_profs:
+                    _invalidate_items_cache()
+                    msg = f"Publicado en {', '.join(ok_profs)} 🎉" if len(targets) > 1 else "¡Artículo publicado en Wallapop! 🎉"
+                    if errs:
+                        msg += f" (falló en: {'; '.join(errs)[:120]})"
+                    return {"ok": True, "published_profiles": ok_profs, "errors": errs, "message": msg}, 200
+                if last_resp is not None:
+                    return _json_from_resp(last_resp), 400
+                return {"ok": False, "error": "; ".join(errs)[:200] or "Error publicando"}, 400
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}, 500
 
@@ -4558,10 +4830,6 @@ def _check_ig_scheduled_jobs_sync() -> None:
         job["executed_at"] = int(time.time() * 1000)
         if ok:
             img_file.unlink(missing_ok=True)
-            _notify_all_sync(
-                "📱 Publicado en Instagram",
-                f"{'Story' if job.get('format') == 'story' else 'Post'}: «{job.get('title') or 'FabricadoEn3D'}» ya está en tu perfil.",
-            )
         changed = True
     if changed:
         _save_ig_scheduled(jobs)
@@ -4793,10 +5061,322 @@ async def api_bambu(request: Request) -> JSONResponse:
         data = _fetch_bambu_status_sync(0.0 if force else 8.0)
         if data.get("available"):
             _record_bambu_catalog_item_sync(data)
+            data["linked_order"] = _get_bambu_linked_order_sync(str(data.get("task_name") or ""))
         return data
 
     data = await anyio.to_thread.run_sync(_run)
     return JSONResponse({"ok": True, **data})
+
+
+async def api_bambu_link_order(request: Request) -> JSONResponse:
+    body = await request.json()
+    task_name = str(body.get("task_name") or "").strip()
+    order_id = str(body.get("order_id") or "").strip()
+    if not task_name:
+        return JSONResponse({"ok": False, "error": "No hay ninguna impresión activa para asignar."}, status_code=400)
+
+    def _run():
+        key = _norm_task_key(task_name)
+        data = _load_orders_3d()
+        rates = data["rates"]
+        now_ms = int(time.time() * 1000)
+        grams = max(0.0, float(body.get("grams") or 0))
+        hours = max(0.0, float(body.get("print_hours") or 0))
+
+        target_order: dict[str, Any] | None = None
+        if order_id:
+            for o in data["orders"]:
+                if o.get("id") == order_id:
+                    if not o.get("grams") and grams > 0:
+                        o["grams"] = grams
+                    if not o.get("print_hours") and hours > 0:
+                        o["print_hours"] = hours
+                    o["updated_at"] = now_ms
+                    target_order = o
+                    break
+            if not target_order:
+                return {"ok": False, "error": "Pedido no encontrado."}, 404
+        else:
+            client_name = str(body.get("client") or "").strip()
+            if not client_name:
+                return {"ok": False, "error": "Indica el nombre del cliente o elige un pedido existente."}, 400
+            title = str(body.get("title") or "").strip() or re.sub(r"\.(gcode\.3mf|3mf|gcode)$", "", task_name, flags=re.I).replace("_", " ").strip()
+            price = max(0.0, float(body.get("price") or 0))
+            notes = str(body.get("notes") or "").strip()
+            target_order = {
+                "id": secrets.token_hex(6),
+                "category": "3d",
+                "title": title,
+                "client": client_name,
+                "notes": notes or f"Ligado a Bambulina ({task_name})",
+                "price": price,
+                "grams": grams,
+                "print_hours": hours,
+                "labor_minutes": max(0.0, float(body.get("labor_minutes") or 10)),
+                "extra_cost": max(0.0, float(body.get("extra_cost") if body.get("extra_cost") is not None else rates.get("packaging_eur", 0.5))),
+                "status": "in_progress",
+                "paid": bool(body.get("paid", False)),
+                "created_at": now_ms,
+                "updated_at": now_ms,
+            }
+            data["orders"].append(target_order)
+
+        _save_orders_3d(data)
+        links = _load_bambu_links()
+        links[key] = target_order["id"]
+        _save_bambu_links(links)
+        return {"ok": True, "order": _compute_order_metrics(target_order, rates)}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_bambu_unlink_order(request: Request) -> JSONResponse:
+    task_name = str(request.query_params.get("task_name") or "").strip()
+
+    def _run():
+        key = _norm_task_key(task_name)
+        links = _load_bambu_links()
+        if key in links:
+            links.pop(key, None)
+            _save_bambu_links(links)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
+
+
+# --- Multi-Profile Wallapop API & Hourly Cloner ---
+
+async def api_profiles_list(request: Request) -> JSONResponse:
+    def _run():
+        out = []
+        for p in _get_profiles():
+            pid = p["id"]
+            logged = False
+            if pid == "primary":
+                logged = bool(session_info().get("logged_in"))
+            else:
+                logged = bool(p.get("cookies") or p.get("credentials"))
+            out.append(
+                {
+                    "id": pid,
+                    "name": p.get("name") or pid,
+                    "color": p.get("color") or "#13c1ac",
+                    "enabled": bool(p.get("enabled", True)),
+                    "is_primary": pid == "primary",
+                    "logged_in": logged,
+                    "user_hash": p.get("user_hash") or "",
+                }
+            )
+        return {"ok": True, "profiles": out}
+
+    return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+
+async def api_profiles_add(request: Request) -> JSONResponse:
+    body = await request.json()
+    name = str(body.get("name") or "").strip()
+    cookie_str = str(body.get("cookies") or "").strip()
+    email = str(body.get("email") or "").strip()
+    password = str(body.get("password") or "").strip()
+    if not name:
+        return JSONResponse({"ok": False, "error": "Pon un nombre al perfil (ej. Perfil 2)."}, status_code=400)
+    if not cookie_str and not (email and password):
+        return JSONResponse({"ok": False, "error": "Introduce cookies o email y contraseña del nuevo perfil."}, status_code=400)
+
+    def _run():
+        profiles = _get_profiles()
+        pid = f"p_{secrets.token_hex(4)}"
+        color = _PROFILE_COLORS[len(profiles) % len(_PROFILE_COLORS)]
+        new_prof: dict[str, Any] = {
+            "id": pid,
+            "name": name,
+            "color": color,
+            "enabled": True,
+            "is_primary": False,
+        }
+        if cookie_str:
+            parsed = parse_cookie_string(cookie_str)
+            missing = [k for k in WALLAPOP_COOKIE_KEYS if not parsed.get(k)]
+            if missing:
+                return {"ok": False, "error": f"Faltan cookies obligatorias: {', '.join(missing)}"}, 400
+            new_prof["auth_type"] = "cookies"
+            new_prof["cookies"] = parsed
+        else:
+            try:
+                tmp_client = Wallapop()
+                token, refresh = tmp_client.login(email, password)
+                new_prof["auth_type"] = "credentials"
+                new_prof["credentials"] = {
+                    "email": email,
+                    "access_token": token,
+                    "refresh_token": refresh,
+                    "user": tmp_client.user or {},
+                }
+            except Exception as exc:
+                return {"ok": False, "error": f"Error iniciando sesión: {exc}"}, 400
+
+        profiles.append(new_prof)
+        _save_wp_profiles_raw(profiles)
+        _invalidate_profile_client(pid)
+        try:
+            c = _get_client(pid)
+            r = c.unread_count()
+            if not r.ok:
+                profiles = [p for p in profiles if p["id"] != pid]
+                _save_wp_profiles_raw(profiles)
+                return {"ok": False, "error": f"Wallapop rechazó la sesión (HTTP {r.status})."}, 400
+            uh = _extract_user_hash(c) or ""
+            new_prof["user_hash"] = uh
+            _save_wp_profiles_raw(profiles)
+        except Exception as exc:
+            profiles = [p for p in profiles if p["id"] != pid]
+            _save_wp_profiles_raw(profiles)
+            return {"ok": False, "error": f"Error verificando el perfil: {exc}"}, 400
+
+        return {"ok": True, "profile": {"id": pid, "name": name, "color": color, "enabled": True}}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_profiles_update(request: Request) -> JSONResponse:
+    pid = request.path_params["profile_id"]
+    body = await request.json()
+
+    def _run():
+        profiles = _get_profiles()
+        target = next((p for p in profiles if p["id"] == pid), None)
+        if not target:
+            return {"ok": False, "error": "Perfil no encontrado"}, 404
+        if "name" in body and str(body["name"]).strip():
+            target["name"] = str(body["name"]).strip()
+        if "enabled" in body:
+            target["enabled"] = bool(body["enabled"])
+        if "cookies" in body and str(body["cookies"]).strip() and pid != "primary":
+            parsed = parse_cookie_string(str(body["cookies"]).strip())
+            target["auth_type"] = "cookies"
+            target["cookies"] = parsed
+        _save_wp_profiles_raw(profiles)
+        _invalidate_profile_client(pid)
+        return {"ok": True}, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
+
+
+async def api_profiles_delete(request: Request) -> JSONResponse:
+    pid = request.path_params["profile_id"]
+    if pid == "primary":
+        return JSONResponse({"ok": False, "error": "No se puede eliminar el perfil principal."}, status_code=400)
+
+    def _run():
+        profiles = [p for p in _get_profiles() if p["id"] != pid]
+        _save_wp_profiles_raw(profiles)
+        _invalidate_profile_client(pid)
+
+    await anyio.to_thread.run_sync(_run)
+    return JSONResponse({"ok": True})
+
+
+async def api_profiles_clone_schedule(request: Request) -> JSONResponse:
+    body = await request.json()
+    src_pid = str(body.get("source_profile_id") or "primary").strip()
+    dst_pid = str(body.get("target_profile_id") or "").strip()
+    interval_h = max(0.5, min(72.0, float(body.get("interval_hours") or 2)))
+    skip_existing = bool(body.get("skip_existing", True))
+    if not dst_pid or dst_pid == src_pid:
+        return JSONResponse({"ok": False, "error": "Elige un perfil origen y un perfil destino distintos."}, status_code=400)
+
+    def _run():
+        src_client = _get_client(src_pid)
+        src_uh = _extract_user_hash(src_client)
+        if not src_uh:
+            return {"ok": False, "error": "No se pudo leer el usuario del perfil origen."}, 400
+        src_items = [
+            it for it in src_client.seller_items(src_uh, pages=4, max_items=120)
+            if not getattr(it, "sold", False)
+        ]
+        if not src_items:
+            return {"ok": False, "error": "El perfil origen no tiene anuncios activos para duplicar."}, 400
+
+        existing_titles: set[str] = set()
+        if skip_existing:
+            try:
+                dst_client = _get_client(dst_pid)
+                dst_uh = _extract_user_hash(dst_client)
+                if dst_uh:
+                    for it in dst_client.seller_items(dst_uh, pages=4, max_items=120):
+                        if not getattr(it, "sold", False):
+                            t = re.sub(r"\s+", " ", str(getattr(it, "title", "") or "").strip().lower())
+                            if t:
+                                existing_titles.add(t)
+            except Exception:
+                pass
+            for j in _load_scheduled_jobs():
+                if j.get("status") == "pending" and (
+                    dst_pid in (j.get("target_profiles") or []) or j.get("target_profile_id") == dst_pid
+                ):
+                    t = re.sub(r"\s+", " ", str(j.get("title") or "").strip().lower())
+                    if t:
+                        existing_titles.add(t)
+
+        jobs = _load_scheduled_jobs()
+        now_ts = time.time() + 120  # First upload in 2 minutes
+        added = 0
+        skipped = 0
+        profs = {p["id"]: p.get("name") or p["id"] for p in _get_profiles()}
+        dst_name = profs.get(dst_pid, dst_pid)
+
+        for it in src_items:
+            iid = str(getattr(it, "id", None) or getattr(it, "item_id", "") or "")
+            title = str(getattr(it, "title", "") or "").strip()[:50]
+            if not iid or not title:
+                continue
+            norm_t = re.sub(r"\s+", " ", title.lower())
+            if skip_existing and norm_t in existing_titles:
+                skipped += 1
+                continue
+            existing_titles.add(norm_t)
+            pub_ts = now_ts + added * interval_h * 3600.0
+            pub_iso = datetime.fromtimestamp(pub_ts).strftime("%Y-%m-%dT%H:%M")
+            jobs.append(
+                {
+                    "id": secrets.token_hex(6),
+                    "title": title,
+                    "description": str(getattr(it, "description", "") or "")[:640],
+                    "price": float(getattr(it, "price", 0) or 0),
+                    "condition": str(getattr(it, "condition", "") or "good"),
+                    "category_leaf_id": str(getattr(it, "category", None) or getattr(it, "category_id", None) or "10088"),
+                    "shipping_allowed": bool(getattr(it, "shippable", True)),
+                    "max_weight_kg": 1,
+                    "publish_at": pub_iso,
+                    "publish_at_ts": pub_ts,
+                    "photos_count": len(getattr(it, "images", None) or []) or 1,
+                    "photo_paths": [],
+                    "clone_source_profile_id": src_pid,
+                    "clone_source_item_id": iid,
+                    "target_profile_id": dst_pid,
+                    "target_profiles": [dst_pid],
+                    "target_profile_name": dst_name,
+                    "status": "pending",
+                    "created_at": int(time.time() * 1000),
+                }
+            )
+            added += 1
+
+        _save_scheduled_jobs(jobs)
+        return {
+            "ok": True,
+            "scheduled": added,
+            "skipped": skipped,
+            "interval_hours": interval_h,
+            "target_name": dst_name,
+            "message": f"🚀 {added} anuncio(s) programados cada {interval_h:g}h en {dst_name}" + (f" ({skipped} omitidos por existir ya)" if skipped else ""),
+        }, 200
+
+    payload, status = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(payload, status_code=status)
 
 
 async def api_bambu_parse_3mf(request: Request) -> JSONResponse:
@@ -4938,11 +5518,18 @@ routes = [
     Route("/api/uptime", api_uptime),
     Route("/api/bambu", api_bambu),
     Route("/api/bambu/image", api_bambu_image),
+    Route("/api/bambu/link-order", api_bambu_link_order, methods=["POST"]),
+    Route("/api/bambu/link-order", api_bambu_unlink_order, methods=["DELETE"]),
     Route("/api/bambu/parse-3mf", api_bambu_parse_3mf, methods=["POST"]),
     Route("/api/bambu/scan-screenshot", api_bambu_scan_screenshot, methods=["POST"]),
     Route("/api/bambu/catalog", api_bambu_catalog_list),
     Route("/api/bambu/catalog/{item_id}/image", api_bambu_catalog_image),
     Route("/api/bambu/catalog/{item_id}", api_bambu_catalog_delete, methods=["DELETE"]),
+    Route("/api/profiles", api_profiles_list),
+    Route("/api/profiles", api_profiles_add, methods=["POST"]),
+    Route("/api/profiles/clone-schedule", api_profiles_clone_schedule, methods=["POST"]),
+    Route("/api/profiles/{profile_id}", api_profiles_update, methods=["PUT"]),
+    Route("/api/profiles/{profile_id}", api_profiles_delete, methods=["DELETE"]),
     Route("/api/ha/system-health", api_ha_system_health),
     Route("/api/ha/calendar/event", api_ha_calendar_event, methods=["POST"]),
     Route("/api/changelog", api_changelog),

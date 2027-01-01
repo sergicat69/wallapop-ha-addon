@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 2.11.0
+- **🔗 Ver anuncio publicado en 1 toque:** botón directo `🔗 Ver publicado` en cada tarjeta de *Anuncios* y dentro del editor para abrir el anuncio real en Wallapop.
+- **👥 Múltiples perfiles de Wallapop + publicación automática en todos:** añade varios perfiles en *Ajustes*, publica/programa automáticamente en todos los activos a la vez y gestiona **todos los chats de todos los perfiles juntos** en la misma bandeja.
+- **🔁 Duplicador programado por horas entre perfiles:** clona todos los anuncios activos de un perfil a otro subiéndolos automáticamente cada 1h, 2h, 3h, 4h, 6h, 12h o 24h (omitiendo los que ya existan).
+- **🔕 Sin notificaciones de anuncios publicados:** eliminados los avisos push al publicar o resubir anuncios programados (mantiene avisos de chats, ventas, errores y Bambulina).
+- **👤 Ligar impresión de Bambulina a cliente/pedido:** asigna desde la tarjeta de Bambulina de quién es la pieza que estás imprimiendo para crear/vincular el pedido con su coste real y beneficio neto en vivo.
+
 ## 2.10.4
 - **🎨 Nuevo logo SB:** actualizado y centrado en todos los iconos de la web, PWA móvil, notificaciones push, sello de fotos Nano Banana, tarjeta QR y complemento de Home Assistant.
 

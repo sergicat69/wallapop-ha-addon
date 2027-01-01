@@ -1,6 +1,8 @@
-const CLIENT_VERSION = "2.10.4";
+const CLIENT_VERSION = "2.11.0";
 
 const state = {
+  profiles: [],
+  bambuData: null,
   orders3d: [],
   expenses: [],
   rates3d: { filament_eur_kg: 11, electricity_eur_h: 0.06, wear_eur_h: 0.15, labor_eur_h: 10, packaging_eur: 0.5 },
@@ -123,7 +125,7 @@ function fmtEur(v) {
 }
 
 // --- Modals & Android Back Navigation ---
-const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "bambu-studio-modal", "calendar-modal", "changelog-modal"];
+const MODAL_IDS = ["chat-modal", "bulk-modal", "edit-modal", "order-modal", "expense-modal", "rates-modal", "quote-modal", "business-modal", "ig-modal", "bambu-studio-modal", "bambu-link-modal", "calendar-modal", "changelog-modal"];
 
 function openModal(id) {
   const el = $(`#${id}`);
@@ -359,6 +361,7 @@ function renderAiUsage(u) {
 
 async function loadSettings() {
   loadPushStatus().catch(() => {});
+  loadProfiles().catch(() => {});
   const data = await api("settings");
   if (!data.ok) return;
   $("#set-gemini-key").value = data.ai_configured ? "********" : "";
@@ -654,12 +657,16 @@ function renderInbox() {
           ? `<span class="rating-pill">⭐ ${rVal.toFixed(1)}</span>`
           : `<span class="rating-pill warn">⚠️ 0★</span>`;
       const hotHtml = c.hot_lead ? `<span class="hot-badge" title="Comprador con alta intención">🔥</span>` : "";
+      const profBadge =
+        state.profiles.length > 1 && c.profile_name
+          ? `<span class="profile-pill" style="background:${escapeHtml(c.profile_color || "#13c1ac")}">${escapeHtml(c.profile_name)}</span>`
+          : "";
       return `
       <div class="chat-row ${!c.last_message.from_self ? "needs-reply" : ""}" data-id="${escapeHtml(c.id)}">
         <img class="chat-thumb" src="${escapeHtml(c.item.image_url || "./static/icon.svg")}" alt="" />
         <div class="chat-meta">
           <div class="chat-top">
-            <span class="chat-user">${hotHtml}${escapeHtml(c.with_user.name)}${ratingHtml}</span>
+            <span class="chat-user">${profBadge}${hotHtml}${escapeHtml(c.with_user.name)}${ratingHtml}</span>
             <span class="chat-time">${formatTime(c.last_message.timestamp)}</span>
           </div>
           <div class="chat-item-title">${escapeHtml(c.item.title)} · ${c.item.price ?? ""}€</div>
@@ -715,12 +722,13 @@ async function openChat(convId) {
     recalcUnreadBadge();
     renderInbox();
   }
-  $("#chat-modal-user").textContent = conv.with_user.name;
+  $("#chat-modal-user").textContent = state.profiles.length > 1 && conv.profile_name ? `${conv.with_user.name} · [${conv.profile_name}]` : conv.with_user.name;
   $("#chat-modal-item").textContent = `${conv.item.title} (${conv.item.price ?? ""}€)`;
   $("#chat-messages").innerHTML = `<div class="empty">Cargando mensajes...</div>`;
   openModal("chat-modal");
 
-  const data = await api(`conversations/${encodeURIComponent(convId)}`);
+  const pidQ = conv.profile_id ? `?profile_id=${encodeURIComponent(conv.profile_id)}` : "";
+  const data = await api(`conversations/${encodeURIComponent(convId)}${pidQ}`);
   if (!data.ok) {
     $("#chat-messages").innerHTML = `<div class="empty">${escapeHtml(data.error || "Error")}</div>`;
     return;
@@ -785,7 +793,7 @@ async function handleOfferAction(offerId, action) {
   const data = await api(`offers/${encodeURIComponent(offerId)}/respond`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, profile_id: state.activeConv?.profile_id || "primary" }),
   });
   if (data.ok) {
     showToast(action === "accept" ? "Oferta aceptada ✅" : "Oferta rechazada");
@@ -801,7 +809,7 @@ async function handleOfferCounter(offerId) {
   const data = await api(`offers/${encodeURIComponent(offerId)}/counter`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ amount: Number(val) }),
+    body: JSON.stringify({ amount: Number(val), profile_id: state.activeConv?.profile_id || "primary" }),
   });
   if (data.ok) {
     showToast(`Contraoferta de ${val} € enviada ✓`);
@@ -903,7 +911,7 @@ $("#reply-form").addEventListener("submit", async (e) => {
     const data = await api(`conversations/${encodeURIComponent(state.activeConv.id)}/reply`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text }),
+      body: JSON.stringify({ message: text, profile_id: state.activeConv.profile_id || "primary" }),
     });
     if (data.ok) {
       state.activeMessages.push({
@@ -1158,6 +1166,7 @@ function renderItems() {
             <span>${dateTxt}</span>
             <span>${statsTxt}</span>
           </div>
+          ${it.url ? `<a class="item-view-btn" href="${escapeHtml(it.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">🔗 Ver publicado ↗</a>` : ""}
           ${actionBtns}
         </div>
       </div>`;
@@ -1219,11 +1228,17 @@ function openEditItem(itemId) {
   $("#btn-act-reserve").textContent = it.reserved ? "Quitar reserva" : "Reservar";
   $("#btn-act-sold").textContent = it.sold ? "Quitar vendido" : "Marcar vendido";
   const ext = $("#edit-ext-link");
+  const viewLive = $("#edit-view-live");
   if (it.url) {
     ext.href = it.url;
     ext.classList.remove("hidden");
+    if (viewLive) {
+      viewLive.href = it.url;
+      viewLive.classList.remove("hidden");
+    }
   } else {
     ext.classList.add("hidden");
+    if (viewLive) viewLive.classList.add("hidden");
   }
   const mBox = $("#edit-market-box");
   if (mBox) {
@@ -1897,6 +1912,7 @@ $("#btn-schedule-publish").addEventListener("click", async () => {
     fd.append("shipping_allowed", $("#pub-shipping").checked ? "true" : "false");
     fd.append("max_weight_kg", $("#pub-weight").value);
     fd.append("publish_at", $("#pub-schedule-at").value);
+    fd.append("target_profiles", getSelectedPublishProfiles());
 
     const data = await api("scheduled", { method: "POST", body: fd });
     if (data.ok) {
@@ -1938,10 +1954,11 @@ $("#publish-form").addEventListener("submit", async (e) => {
     fd.append("description", $("#pub-description").value);
     fd.append("shipping_allowed", $("#pub-shipping").checked ? "true" : "false");
     fd.append("max_weight_kg", $("#pub-weight").value);
+    fd.append("target_profiles", getSelectedPublishProfiles());
 
     const data = await api("items/publish", { method: "POST", body: fd });
     if (data.ok) {
-      showToast("¡Artículo publicado en Wallapop! 🎉");
+      showToast(data.message || "¡Artículo publicado en Wallapop! 🎉", 4000);
       resetPublishForm();
       state.items = [];
       switchTab("items");
@@ -3404,6 +3421,7 @@ async function loadBambu(showCam = false) {
       card.classList.add("hidden");
       return;
     }
+    state.bambuData = data;
     const isErr = Boolean(data.print_error || data.hms_error);
     const isPrinting = ["printing", "running", "prepare"].includes(data.print_status) || data.state === "printing";
     const statusLabel = isErr
@@ -3435,15 +3453,27 @@ async function loadBambu(showCam = false) {
       ? `<div class="bambu-cam-wrap"><img src="./api/bambu/image?kind=camera&t=${camTs}" alt="Cámara Bambulina" onerror="this.src='./api/bambu/image?kind=cover&t=${camTs}'" /></div>`
       : "";
 
+    const linked = data.linked_order || null;
+    const linkedHtml = linked
+      ? `<div class="bambu-linked-strip">
+           <div>
+             <strong>👤 Para: ${escapeHtml(linked.client || linked.title)}</strong>
+             <div class="muted small">Venta: ${fmtEur(linked.price)} · Coste: ${fmtEur(linked.total_cost)} · <strong class="accent-txt">Beneficio: ${linked.profit >= 0 ? "+" : ""}${fmtEur(linked.profit)}</strong></div>
+           </div>
+           <button type="button" id="btn-bambu-link" class="btn btn-secondary" style="padding:5px 8px;font-size:11px;">✏️</button>
+         </div>`
+      : "";
+
     card.innerHTML = `
       <div class="bambu-head">
         <div class="bambu-title">🖨️ Bambulina A1 <span class="uptime-pill ${pillCls}">${escapeHtml(statusLabel)}</span></div>
         <div class="bambu-actions">
           ${data.camera_entity || data.cover_entity ? `<button type="button" id="btn-bambu-cam" class="btn btn-secondary">${showCam ? "Ocultar" : "📷 Cámara"}</button>` : ""}
-          ${data.task_name ? `<button type="button" id="btn-bambu-order" class="btn btn-primary">+ Pedido 3D</button>` : ""}
+          ${data.task_name && !linked ? `<button type="button" id="btn-bambu-link" class="btn btn-primary">👤 ¿De quién es?</button>` : ""}
         </div>
       </div>
       ${data.task_name ? `<div class="bambu-task">📦 ${escapeHtml(data.task_name)}</div>` : ""}
+      ${linkedHtml}
       <div class="bambu-meta">
         ${[layerTxt, remTxt, weightTxt, tempTxt].filter(Boolean).map((x) => `<span>${escapeHtml(x)}</span>`).join("")}
       </div>
@@ -3453,19 +3483,7 @@ async function loadBambu(showCam = false) {
     `;
 
     $("#btn-bambu-cam")?.addEventListener("click", () => loadBambu(!showCam));
-    $("#btn-bambu-order")?.addEventListener("click", () => {
-      openOrderModal(null);
-      $("#ord-category").value = "3d";
-      $("#ord-title").value = data.task_name || "Impresión 3D";
-      $("#ord-grams").value = Math.round(data.weight_g || 0);
-      $("#ord-hours").value = Number((data.total_hours || data.elapsed_h || 0).toFixed(1));
-      const activeTray = (data.ams_trays || []).find((t) => t.active);
-      if (activeTray) {
-        $("#ord-notes").value = `Impreso en Bambulina A1 · ${activeTray.name}${activeTray.color_name ? ` (${activeTray.color_name})` : ""}`;
-      }
-      syncOrderCategoryFields();
-      showToast("Datos de Bambulina rellenados ✨");
-    });
+    $("#btn-bambu-link")?.addEventListener("click", () => openBambuLinkModal(data));
   } catch (_) {}
 }
 
@@ -3896,6 +3914,274 @@ $("#btn-mw-to-publish")?.addEventListener("click", async () => {
   showToast("Datos cargados en Publicar · pulsa ✨ IA o publica directo 🚀", 4000);
 });
 
+// --- Multi-Profile Wallapop & Hourly Cloner ---
+function getSelectedPublishProfiles() {
+  const chks = $$(".pub-prof-chk");
+  if (!chks.length) return "all";
+  const picked = chks.filter((c) => c.checked).map((c) => c.value);
+  return picked.length ? picked.join(",") : "all";
+}
+
+function renderProfilesUI() {
+  const profs = state.profiles || [];
+  const list = $("#profiles-list");
+  if (list) {
+    list.innerHTML = profs
+      .map(
+        (p) => `
+        <div class="prof-row">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span class="ams-dot" style="background:${escapeHtml(p.color || "#13c1ac")}"></span>
+            <div>
+              <strong>${escapeHtml(p.name)}</strong>${p.is_primary ? ` <span class="muted small">(Principal)</span>` : ""}
+              <div class="muted small">${p.logged_in ? "✅ Conectado" : "⚠️ Sin sesión"}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label class="field checkbox-field inline-check" style="font-size:12px;">
+              <input type="checkbox" class="prof-en-chk" data-pid="${escapeHtml(p.id)}" ${p.enabled ? "checked" : ""} />
+              <span>Activo</span>
+            </label>
+            ${!p.is_primary ? `<button type="button" class="btn-dismiss-cold" data-prof-del="${escapeHtml(p.id)}" title="Eliminar">✕</button>` : ""}
+          </div>
+        </div>`
+      )
+      .join("");
+    $$(".prof-en-chk").forEach((c) =>
+      c.addEventListener("change", async () => {
+        await api(`profiles/${encodeURIComponent(c.dataset.pid)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: c.checked }),
+        });
+        await loadProfiles();
+        showToast("Perfil actualizado ✓");
+      })
+    );
+    $$("[data-prof-del]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        if (!confirm("¿Eliminar este perfil secundario de Wallapop?")) return;
+        await api(`profiles/${encodeURIComponent(b.dataset.profDel)}`, { method: "DELETE" });
+        await loadProfiles();
+        showToast("Perfil eliminado");
+      })
+    );
+  }
+
+  // Publish target checkboxes (shown when >1 profile)
+  const pubBox = $("#pub-profiles-box");
+  const pubChecks = $("#pub-profiles-checks");
+  if (pubBox && pubChecks) {
+    if (profs.length > 1) {
+      pubBox.classList.remove("hidden");
+      pubChecks.innerHTML = profs
+        .map(
+          (p) => `
+          <label class="field checkbox-field inline-check" style="font-size:13px;">
+            <input type="checkbox" class="pub-prof-chk" value="${escapeHtml(p.id)}" ${p.enabled ? "checked" : ""} />
+            <span><i class="ams-dot" style="display:inline-block;vertical-align:middle;margin-right:5px;background:${escapeHtml(p.color || "#13c1ac")}"></i>${escapeHtml(p.name)}</span>
+          </label>`
+        )
+        .join("");
+    } else {
+      pubBox.classList.add("hidden");
+    }
+  }
+
+  // Hourly profile cloner (shown when >=2 profiles)
+  const cloneBox = $("#clone-box");
+  if (cloneBox) {
+    if (profs.length >= 2) {
+      cloneBox.classList.remove("hidden");
+      const opts = profs.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+      $("#clone-src").innerHTML = opts;
+      $("#clone-dst").innerHTML = opts;
+      $("#clone-src").value = profs[0].id;
+      $("#clone-dst").value = profs[1].id;
+    } else {
+      cloneBox.classList.add("hidden");
+    }
+  }
+}
+
+async function loadProfiles() {
+  try {
+    const data = await api("profiles");
+    if (data.ok) {
+      state.profiles = data.profiles || [];
+      renderProfilesUI();
+    }
+  } catch (_) {}
+}
+
+$("#btn-add-profile")?.addEventListener("click", async () => {
+  const name = $("#prof-new-name").value.trim();
+  const cookies = $("#prof-new-cookies").value.trim();
+  const email = $("#prof-new-email").value.trim();
+  const password = $("#prof-new-pass").value;
+  if (!name) return showToast("Pon un nombre al perfil (ej. Perfil 2)");
+  if (!cookies && (!email || !password)) return showToast("Pega cookies o introduce email y contraseña");
+  const btn = $("#btn-add-profile");
+  btn.disabled = true;
+  btn.textContent = "Verificando perfil...";
+  try {
+    const res = await api("profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, cookies, email, password }),
+    });
+    if (res.ok) {
+      $("#prof-new-name").value = "";
+      $("#prof-new-cookies").value = "";
+      $("#prof-new-email").value = "";
+      $("#prof-new-pass").value = "";
+      showToast(`✅ Perfil "${name}" conectado`, 3500);
+      await loadProfiles();
+      loadInbox();
+    } else {
+      showToast(res.error || "No se pudo conectar el perfil", 4500);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "+ Conectar nuevo perfil";
+  }
+});
+
+$("#btn-run-clone")?.addEventListener("click", async () => {
+  const src = $("#clone-src").value;
+  const dst = $("#clone-dst").value;
+  const hours = Number($("#clone-hours").value || 2);
+  const skip = $("#clone-skip-existing").checked;
+  if (!src || !dst || src === dst) return showToast("Elige origen y destino distintos");
+  if (!confirm(`¿Duplicar todos los anuncios activos del perfil origen al destino subiendo 1 cada ${hours}h?`)) return;
+  const btn = $("#btn-run-clone");
+  btn.disabled = true;
+  btn.textContent = "Programando cola...";
+  try {
+    const res = await api("profiles/clone-schedule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source_profile_id: src,
+        target_profile_id: dst,
+        interval_hours: hours,
+        skip_existing: skip,
+      }),
+    });
+    if (res.ok) {
+      showToast(res.message || "Duplicación programada 🚀", 5000);
+      loadScheduled();
+    } else {
+      showToast(res.error || "Error programando duplicación", 4500);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🚀 Programar duplicación entre perfiles";
+  }
+});
+
+// --- Bambulina Link Print to Client / Order ---
+function updateBambuLinkCalc() {
+  const r = state.rates3d || {};
+  const grams = Number($("#blink-grams").value || 0);
+  const hours = Number($("#blink-hours").value || 0);
+  const existingId = $("#blink-existing-order").value;
+  const existingOrd = existingId ? state.orders3d.find((o) => o.id === existingId) : null;
+  const price = existingOrd ? Number(existingOrd.price || 0) : Number($("#blink-price").value || 0);
+  const cost =
+    (grams / 1000) * Number(r.filament_eur_kg || 11) +
+    hours * Number(r.electricity_eur_h || 0.06) +
+    hours * Number(r.wear_eur_h || 0.15) +
+    (10 / 60) * Number(r.labor_eur_h || 10) +
+    Number(r.packaging_eur ?? 0.5);
+  const profit = price - cost;
+  $("#blink-cost").textContent = fmtEur(cost);
+  $("#blink-profit").textContent = `${profit >= 0 ? "+" : ""}${fmtEur(profit)}`;
+}
+
+function openBambuLinkModal(data) {
+  const task = data.task_name || "";
+  const grams = Math.round(data.weight_g || 0);
+  const hours = Number((data.total_hours || data.elapsed_h || 0).toFixed(1));
+  $("#blink-task").value = task;
+  $("#blink-grams").value = grams;
+  $("#blink-hours").value = hours;
+  $("#blink-subtitle").textContent = task;
+  $("#blink-tech-info").innerHTML = `<strong>📦 ${escapeHtml(task)}</strong><div class="muted small">🧵 ${grams} g · ⏱️ ${hours} h estimadas en Bambulina A1</div>`;
+
+  // Populate existing in-progress orders
+  const sel = $("#blink-existing-order");
+  const activeOrders = (state.orders3d || []).filter((o) => (o.category || "3d") === "3d" && o.status !== "cancelled");
+  sel.innerHTML =
+    `<option value="">+ Crear pedido nuevo para esta impresión</option>` +
+    activeOrders.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.client || "Sin cliente")} · ${escapeHtml(o.title)} (${fmtEur(o.price)})</option>`).join("");
+
+  // Autocomplete client names from Wallapop chats + previous orders
+  const names = new Set();
+  (state.conversations || []).forEach((c) => { if (c.with_user?.name) names.add(c.with_user.name); });
+  (state.orders3d || []).forEach((o) => { if (o.client) names.add(o.client); });
+  $("#blink-clients-datalist").innerHTML = Array.from(names).map((n) => `<option value="${escapeHtml(n)}"></option>`).join("");
+
+  const linked = data.linked_order || null;
+  if (linked) {
+    sel.value = linked.id;
+    $("#blink-client").value = linked.client || "";
+    $("#blink-title").value = linked.title || task;
+    $("#blink-price").value = linked.price ?? "";
+    $("#btn-blink-unlink").classList.remove("hidden");
+  } else {
+    sel.value = "";
+    $("#blink-client").value = "";
+    $("#blink-title").value = task.replace(/_/g, " ");
+    $("#blink-price").value = "";
+    $("#btn-blink-unlink").classList.add("hidden");
+  }
+  $("#blink-new-fields").classList.toggle("hidden", Boolean(sel.value));
+  updateBambuLinkCalc();
+  openModal("bambu-link-modal");
+}
+
+$("#bambu-link-back")?.addEventListener("click", () => closeModal("bambu-link-modal"));
+$("#blink-existing-order")?.addEventListener("change", () => {
+  $("#blink-new-fields").classList.toggle("hidden", Boolean($("#blink-existing-order").value));
+  updateBambuLinkCalc();
+});
+$("#blink-price")?.addEventListener("input", updateBambuLinkCalc);
+
+$("#bambu-link-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    task_name: $("#blink-task").value,
+    grams: Number($("#blink-grams").value || 0),
+    print_hours: Number($("#blink-hours").value || 0),
+    order_id: $("#blink-existing-order").value || "",
+    client: $("#blink-client").value.trim(),
+    title: $("#blink-title").value.trim(),
+    price: Number($("#blink-price").value || 0),
+  };
+  const res = await api("bambu/link-order", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) {
+    closeModal("bambu-link-modal");
+    showToast(`✅ Impresión ligada a ${res.order?.client || "pedido"} · Coste ${fmtEur(res.order?.total_cost)}`, 4000);
+    loadBambu();
+    loadOrders3D();
+  } else {
+    showToast(res.error || "Error ligando impresión", 4000);
+  }
+});
+
+$("#btn-blink-unlink")?.addEventListener("click", async () => {
+  const task = $("#blink-task").value;
+  await api(`bambu/link-order?task_name=${encodeURIComponent(task)}`, { method: "DELETE" });
+  closeModal("bambu-link-modal");
+  showToast("Enlace quitado");
+  loadBambu();
+});
+
 // --- Boot ---
 async function bootApp() {
   try { history.replaceState({ base: true }, ""); } catch (_) {}
@@ -3907,6 +4193,7 @@ async function bootApp() {
   showApp();
   $("#chat-search").value = "";
   $("#item-search").value = "";
+  loadProfiles();
   loadOrders3D();
   loadBambu();
   loadUptime();
