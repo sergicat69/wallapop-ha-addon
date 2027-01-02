@@ -119,6 +119,11 @@ def _alexa_mode() -> str:
     return mode if mode in ("sales_only", "all") else "sales_only"
 
 
+READ_CHATS_TS_PATH = DATA_DIR / "read_chats_ts.json"
+CHAT_FLAGS_PATH = DATA_DIR / "chat_flags.json"
+WHATSAPP_HANDOFF_RE = re.compile(r"(641\s*112\s*426|641112426|whatsapp|wasap|guasa)", re.IGNORECASE)
+
+
 def _load_read_chats() -> dict[str, str]:
     try:
         if READ_CHATS_PATH.exists():
@@ -128,13 +133,93 @@ def _load_read_chats() -> dict[str, str]:
     return {}
 
 
+def _load_read_chats_ts() -> dict[str, int]:
+    try:
+        if READ_CHATS_TS_PATH.exists():
+            raw = json.loads(READ_CHATS_TS_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {str(k): int(v) for k, v in raw.items() if isinstance(v, (int, float))}
+    except Exception:
+        pass
+    return {}
+
+
 def _mark_chat_read(conv_id: str, last_msg_id: str) -> None:
     if not conv_id:
         return
+    cid = str(conv_id)
     data = _load_read_chats()
-    data[str(conv_id)] = str(last_msg_id or "read")
+    data[cid] = str(last_msg_id or "read")
+    ts_data = _load_read_chats_ts()
+    ts_data[cid] = int(time.time() * 1000)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     READ_CHATS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    READ_CHATS_TS_PATH.write_text(json.dumps(ts_data, indent=2), encoding="utf-8")
+
+
+def _load_chat_flags() -> dict[str, dict[str, Any]]:
+    try:
+        if CHAT_FLAGS_PATH.exists():
+            raw = json.loads(CHAT_FLAGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _save_chat_flags(flags: dict[str, dict[str, Any]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    CHAT_FLAGS_PATH.write_text(json.dumps(flags, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _set_chat_ai_mute(conv_id: str, muted: bool, reason: str = "manual") -> dict[str, Any]:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return {"ai_muted": False, "reason": ""}
+    flags = _load_chat_flags()
+    entry = {
+        "ai_muted": bool(muted),
+        "reason": str(reason or ("manual" if muted else "unmuted")).strip(),
+        "updated_at": int(time.time() * 1000),
+    }
+    flags[cid] = entry
+    _save_chat_flags(flags)
+    if muted and entry["reason"] == "discarded":
+        cur = _dismissed_cold()
+        if cid not in cur:
+            cur.append(cid)
+            _save_settings({"dismissed_cold": cur[-300:]})
+    return entry
+
+
+def _has_whatsapp_handoff(msgs: list[dict[str, Any]] | None) -> bool:
+    if not msgs:
+        return False
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        if not m.get("from_self", False):
+            continue
+        txt = str(m.get("text") or "")
+        if txt and WHATSAPP_HANDOFF_RE.search(txt):
+            return True
+    return False
+
+
+def _chat_ai_mute_status(conv_id: str, msgs: list[dict[str, Any]] | None = None, flags: dict[str, dict[str, Any]] | None = None) -> tuple[bool, str]:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return False, ""
+    all_flags = flags if flags is not None else _load_chat_flags()
+    f = all_flags.get(cid) or {}
+    if f.get("ai_muted") is True:
+        return True, str(f.get("reason") or "manual")
+    if f.get("ai_muted") is False and f.get("reason") == "unmuted":
+        return False, ""
+    if _has_whatsapp_handoff(msgs):
+        return True, "whatsapp"
+    return False, ""
 
 
 def _dismissed_cold() -> list[str]:
@@ -282,7 +367,13 @@ def _vapid_private_b64(wp: dict[str, Any]) -> str:
     return b64
 
 
-def _send_webpush_sync(title: str, body: str, conv_id: str = "", badge_count: int | None = None) -> tuple[int, str]:
+def _send_webpush_sync(
+    title: str,
+    body: str,
+    conv_id: str = "",
+    badge_count: int | None = None,
+    msg_id: str = "",
+) -> tuple[int, str]:
     if not _WEBPUSH_LIB_OK:
         return 0, "pywebpush no disponible"
     wp = _load_or_create_webpush()
@@ -291,7 +382,17 @@ def _send_webpush_sync(title: str, body: str, conv_id: str = "", badge_count: in
     if not subs or not priv_b64:
         return 0, "No hay ningún móvil suscrito todavía."
     url = f"./?conv={conv_id}" if conv_id else "./"
-    payload = json.dumps({"title": title, "body": body, "url": url, "conv_id": conv_id, "badge_count": badge_count})
+    payload = json.dumps(
+        {
+            "title": title,
+            "body": body,
+            "url": url,
+            "conv_id": conv_id,
+            "badge_count": badge_count,
+            "msg_id": str(msg_id or ""),
+            "ts": int(time.time() * 1000),
+        }
+    )
     sent = 0
     kept: list[dict[str, Any]] = []
     last_err = ""
@@ -367,9 +468,10 @@ def _notify_all_sync(
     conv_id: str = "",
     is_sale: bool = False,
     badge_count: int | None = None,
+    msg_id: str = "",
 ) -> None:
     try:
-        _send_webpush_sync(title, message, conv_id=conv_id, badge_count=badge_count)
+        _send_webpush_sync(title, message, conv_id=conv_id, badge_count=badge_count, msg_id=msg_id)
     except Exception:
         pass
     if _notify_service() and SUPERVISOR_TOKEN:
@@ -412,7 +514,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             path == "/"
             or path.startswith("/static/")
             or path.startswith("/public/ig/")
-            or path in ("/manifest.json", "/sw.js", "/api/auth/status", "/api/auth/login", "/api/auth/logout")
+            or path in ("/manifest.json", "/sw.js", "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/push/should-show")
         ):
             return await call_next(request)
         if not _is_authenticated(request):
@@ -1277,14 +1379,51 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                     )
                 continue
 
-            # Ignore our own messages or other system events
-            if last.get("from_self", False) or msg_type != "text":
+            # If our own message arrived (e.g. replied from Wallapop mobile app), mark chat read so PC won't show stale pushes
+            if last.get("from_self", False):
+                if conv_id:
+                    _mark_chat_read(conv_id, "self_replied")
+                continue
+
+            if msg_type != "text":
                 continue
 
             if not item.get("is_mine") or item.get("status") not in ("published", "reserved"):
                 continue
 
             incoming_text = msg_text
+
+            # Check per-chat AI mute & automatic WhatsApp handoff protection
+            chat_flags = _load_chat_flags()
+            ai_muted, mute_reason = _chat_ai_mute_status(conv_id, msgs, chat_flags)
+            if not ai_muted and auto_on and _ai_active():
+                # Double-check full recent thread in case WhatsApp number was sent a few messages earlier
+                try:
+                    th_resp = client.conversation_thread(conv_id)
+                    if th_resp.ok:
+                        th_raw = th_resp.data.get("messages", []) if isinstance(th_resp.data, dict) else th_resp.data
+                        if isinstance(th_raw, dict):
+                            th_raw = th_raw.get("messages", [])
+                        if _has_whatsapp_handoff(th_raw):
+                            ai_muted, mute_reason = True, "whatsapp"
+                except Exception:
+                    pass
+            if ai_muted and mute_reason == "whatsapp" and not (chat_flags.get(conv_id) or {}).get("ai_muted"):
+                _set_chat_ai_mute(conv_id, True, "whatsapp")
+
+            if ai_muted:
+                if notify_on:
+                    tag_lbl = "WhatsApp" if mute_reason == "whatsapp" else ("Descartado" if mute_reason == "discarded" else "IA pausada")
+                    _notify_all_sync(
+                        f"💬 Wallapop ({tag_lbl}) · {buyer}",
+                        f"{item_title}: {incoming_text[:140]}",
+                        alexa_text=f"Nuevo mensaje en Wallapop de {buyer} sobre {item_title}.",
+                        conv_id=conv_id,
+                        is_sale=False,
+                        badge_count=1,
+                        msg_id=mid,
+                    )
+                continue
 
             if auto_on and _ai_active():
                 item_desc = ""
@@ -1315,6 +1454,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                                 alexa_text=f"Wallapop. La IA ha respondido a {buyer} sobre {item_title}.",
                                 conv_id=conv_id,
                                 is_sale=False,
+                                msg_id=mid,
                             )
                 elif decision == "check_and_confirm":
                     if uncertain_mode == "check_and_confirm" and reply_text:
@@ -1335,6 +1475,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                             conv_id=conv_id,
                             is_sale=False,
                             badge_count=1,
+                            msg_id=mid,
                         )
                 else:
                     if suggested_reply:
@@ -1351,6 +1492,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                             conv_id=conv_id,
                             is_sale=False,
                             badge_count=1,
+                            msg_id=mid,
                         )
 
                 entry = {
@@ -1372,6 +1514,7 @@ def _poll_once_sync(force_check: bool = False) -> dict[str, Any]:
                     conv_id=conv_id,
                     is_sale=False,
                     badge_count=1,
+                    msg_id=mid,
                 )
 
         st["processed_ids"] = list(processed)
@@ -2125,6 +2268,8 @@ def _run_cold_followup_once_sync() -> int:
 
     ar_st = _load_autoreply_state()
     done_convs = set(ar_st.get("followed_up_convs") or [])
+    dismissed_set = set(_dismissed_cold())
+    chat_flags = _load_chat_flags()
     sent_count = 0
 
     for prof in _active_profiles():
@@ -2137,13 +2282,18 @@ def _run_cold_followup_once_sync() -> int:
             convs = resp.data.get("conversations", [])
             for c in convs[:25]:
                 conv_id = str(c.get("hash") or "")
-                if not conv_id or conv_id in done_convs:
+                if not conv_id or conv_id in done_convs or conv_id in dismissed_set:
                     continue
                 item = c.get("item") or {}
                 if not item.get("is_mine") or item.get("status") != "published":
                     continue
                 msgs = (c.get("messages") or {}).get("messages") or []
                 if not msgs:
+                    continue
+                ai_muted, _ = _chat_ai_mute_status(conv_id, msgs, chat_flags)
+                if ai_muted:
+                    done_convs.add(conv_id)
+                    ar_st.setdefault("followed_up_convs", []).append(conv_id)
                     continue
                 last = msgs[0]
                 if str(last.get("type") or "text") != "text":
@@ -2154,6 +2304,23 @@ def _run_cold_followup_once_sync() -> int:
                 age_ms = now_ms - last_ts
                 if age_ms < min_age_ms or age_ms > max_age_ms:
                     continue
+
+                # Check full thread for WhatsApp handoff before sending any 24h follow-up
+                try:
+                    th_resp = client.conversation_thread(conv_id)
+                    if th_resp.ok:
+                        th_raw = th_resp.data.get("messages", []) if isinstance(th_resp.data, dict) else th_resp.data
+                        if isinstance(th_raw, dict):
+                            th_raw = th_raw.get("messages", [])
+                        th_muted, th_reason = _chat_ai_mute_status(conv_id, th_raw, chat_flags)
+                        if th_muted:
+                            if th_reason == "whatsapp":
+                                _set_chat_ai_mute(conv_id, True, "whatsapp")
+                            done_convs.add(conv_id)
+                            ar_st.setdefault("followed_up_convs", []).append(conv_id)
+                            continue
+                except Exception:
+                    pass
 
                 buyer = (c.get("with_user") or {}).get("name", "Comprador")
                 item_title = item.get("title", "Artículo")
@@ -2886,7 +3053,7 @@ async def api_status(request: Request) -> JSONResponse:
                 verified = False
         return {
             "ok": True,
-            "version": "2.18.2",
+            "version": "2.19.0",
             "logged_in": bool(info.get("logged_in")),
             "verified": verified,
             "source": info.get("source"),
@@ -3137,6 +3304,35 @@ async def api_push_test(request: Request) -> JSONResponse:
     return JSONResponse({"ok": sent > 0, "sent": sent, "message": msg}, status_code=(200 if sent > 0 else 400))
 
 
+async def api_push_should_show(request: Request) -> JSONResponse:
+    conv_id = str(request.query_params.get("conv_id") or "").strip()
+    msg_id = str(request.query_params.get("msg_id") or "").strip()
+    ts_raw = str(request.query_params.get("ts") or "0").strip()
+    try:
+        ts_int = int(ts_raw)
+    except Exception:
+        ts_int = 0
+
+    def _run() -> dict[str, Any]:
+        if not conv_id:
+            return {"show": True}
+        read_map = _load_read_chats()
+        read_ts = _load_read_chats_ts()
+        read_val = str(read_map.get(conv_id) or "")
+        last_read_ts = int(read_ts.get(conv_id) or 0)
+
+        if msg_id and read_val == msg_id:
+            return {"show": False}
+        if ts_int > 0 and last_read_ts >= ts_int:
+            return {"show": False}
+        if ts_int == 0 and read_val == "self_replied":
+            return {"show": False}
+        return {"show": True}
+
+    res = await anyio.to_thread.run_sync(_run)
+    return JSONResponse(res, headers={"Cache-Control": "no-store"})
+
+
 async def api_session_cookies(request: Request) -> JSONResponse:
     body = await request.json()
     cookie_str = str(body.get("cookies", "")).strip()
@@ -3208,6 +3404,7 @@ async def api_inbox(request: Request) -> JSONResponse:
         try:
             read_map = _load_read_chats()
             dismissed = set(_dismissed_cold())
+            chat_flags = _load_chat_flags()
             convs: list[dict[str, Any]] = []
             unread_total = 0
             profiles = _active_profiles()
@@ -3250,6 +3447,7 @@ async def api_inbox(request: Request) -> JSONResponse:
                             last_txt_low,
                         )
                     )
+                    ai_muted, ai_mute_reason = _chat_ai_mute_status(cid, msgs, chat_flags)
                     convs.append(
                         {
                             "id": cid,
@@ -3259,6 +3457,8 @@ async def api_inbox(request: Request) -> JSONResponse:
                             "unread": eff_unread,
                             "hot_lead": is_hot,
                             "dismissed_cold": cid in dismissed,
+                            "ai_muted": ai_muted,
+                            "ai_mute_reason": ai_mute_reason,
                             "with_user": {
                                 "name": user.get("name", "Usuario"),
                                 "image_url": user.get("image_url", ""),
@@ -3340,12 +3540,37 @@ async def api_conversation(request: Request) -> JSONResponse:
                 _mark_chat_read(conv_id, str(msgs[-1]["id"]))
             ar_st = _load_autoreply_state()
             ai_draft = (ar_st.get("drafts") or {}).get(conv_id)
-            return {"ok": True, "messages": msgs, "ai_draft": ai_draft}, 200
+            ai_muted, ai_mute_reason = _chat_ai_mute_status(conv_id, msgs)
+            return {
+                "ok": True,
+                "messages": msgs,
+                "ai_draft": ai_draft,
+                "ai_muted": ai_muted,
+                "ai_mute_reason": ai_mute_reason,
+            }, 200
         except Exception as exc:
             return {"ok": False, "error": str(exc)}, 500
 
     payload, status = await anyio.to_thread.run_sync(_run)
     return JSONResponse(payload, status_code=status)
+
+
+async def api_chat_ai_mute(request: Request) -> JSONResponse:
+    conv_id = str(request.path_params.get("conv_id") or "").strip()
+    body = await request.json()
+    muted = bool(body.get("muted", True))
+    reason = str(body.get("reason") or ("manual" if muted else "unmuted")).strip()
+    if not conv_id:
+        return JSONResponse({"ok": False, "error": "Falta conv_id"}, status_code=400)
+    entry = await anyio.to_thread.run_sync(_set_chat_ai_mute, conv_id, muted, reason)
+    return JSONResponse(
+        {
+            "ok": True,
+            "conv_id": conv_id,
+            "ai_muted": bool(entry.get("ai_muted")),
+            "ai_mute_reason": str(entry.get("reason") or ""),
+        }
+    )
 
 
 async def api_reply(request: Request) -> JSONResponse:
@@ -6570,12 +6795,14 @@ routes = [
     Route("/api/push/subscribe", api_push_subscribe, methods=["POST"]),
     Route("/api/push/unsubscribe", api_push_unsubscribe, methods=["POST"]),
     Route("/api/push/test", api_push_test, methods=["POST"]),
+    Route("/api/push/should-show", api_push_should_show),
     Route("/api/session/cookies", api_session_cookies, methods=["POST"]),
     Route("/api/session/login", api_session_login, methods=["POST"]),
     Route("/api/session/logout", api_session_logout, methods=["POST"]),
     Route("/api/inbox", api_inbox),
     Route("/api/conversations/{conv_id}", api_conversation),
     Route("/api/conversations/{conv_id}/reply", api_reply, methods=["POST"]),
+    Route("/api/conversations/{conv_id}/ai-mute", api_chat_ai_mute, methods=["POST"]),
     Route("/api/conversations/{conv_id}/ai-suggest", api_ai_suggest, methods=["POST"]),
     Route("/api/offers/{offer_id}/respond", api_offer_respond, methods=["POST"]),
     Route("/api/offers/{offer_id}/counter", api_offer_counter, methods=["POST"]),

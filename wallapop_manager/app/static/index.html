@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SBFORMA" />
-  <link rel="manifest" href="./manifest.json?v=2.18.2" />
-  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.18.2" />
-  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.18.2" />
+  <link rel="manifest" href="./manifest.json?v=2.19.0" />
+  <link rel="icon" type="image/png" href="./static/app-icon.png?v=2.19.0" />
+  <link rel="apple-touch-icon" href="./static/app-icon.png?v=2.19.0" />
   <title>SBFORMA · Wallapop</title>
-  <link rel="stylesheet" href="./static/style.css?v=2.18.2" />
+  <link rel="stylesheet" href="./static/style.css?v=2.19.0" />
 </head>
 <body>
   <!-- Lock Screen (solo PWA externa si se configura contraseña) -->
@@ -34,7 +34,7 @@
       <div class="topbar-left">
         <img src="./static/app-icon.png?v=2.10.4" alt="SBFORMA" class="brand-icon" />
         <div>
-          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.18.2</button></div>
+          <div class="brand-title">SBFORMA <button id="btn-version" type="button" class="ver-tag" title="Ver novedades">v2.19.0</button></div>
           <div id="status-pill" class="status-pill">Conectando...</div>
         </div>
       </div>
@@ -601,6 +601,8 @@
         <div id="chat-modal-user" class="modal-title">Chat</div>
         <div id="chat-modal-item" class="modal-subtitle">Artículo</div>
       </div>
+      <button id="btn-chat-ai-mute" class="icon-btn" title="Pausar o reactivar IA y seguimiento automático en este chat">🤖</button>
+      <button id="btn-chat-discard" class="icon-btn" title="Descartar encargo (pausa IA y seguimiento 24h)">🚫</button>
       <button id="btn-chat-calendar" class="icon-btn" title="Agendar entrega en Google Calendar">📅</button>
       <button id="btn-chat-to-order" class="icon-btn" title="Crear pedido 3D desde este chat">🖨️+</button>
     </div>
@@ -1256,6 +1258,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="./static/app.js?v=2.18.2"></script>
+  <script src="./static/app.js?v=2.19.0"></script>
 </body>
 </html>

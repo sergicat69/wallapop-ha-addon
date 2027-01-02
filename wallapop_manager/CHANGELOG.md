@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2.19.0
+- **🔕 Cero avalancha de notificaciones ya leídas al abrir el PC:** cada notificación push ahora incluye el ID y hora del mensaje, y el Service Worker comprueba en tiempo real (`/api/push/should-show`) si el chat ya fue leído o contestado desde el móvil antes de mostrarla. Además, cuando respondes desde la app oficial de Wallapop en el móvil, el chat también se marca como leído automáticamente.
+- **🤖 Pausa de IA por chat + protección automática de WhatsApp:**
+  - Si en un chat ya diste tu WhatsApp (`641112426`), tanto el **seguimiento automático de 24 h** como el **piloto automático IA** se pausan solos en esa conversación (sigues recibiendo la notificación normal para que no se te pase nada).
+  - Nuevos botones en la cabecera de cada chat: **`🤖` / `🔕`** para pausar o reactivar la IA en ese chat concreto, y **`🚫`** para marcar un encargo como **Descartado** (pausa IA + seguimiento 24 h y lo quita de chats fríos), con etiqueta visual en la bandeja de entrada.
+
 ## 2.18.2
 - **🎁 Mensaje automático al entregarse un pedido + botón rápido en chat:** cuando Wallapop confirma que el paquete ha sido entregado, envía automáticamente un mensaje agradeciendo el apoyo, pidiendo valoración y ofreciendo un **10% de descuento** en próxima compra o recomendación (configurable en Ajustes). Además, añade el botón rápido **`🎁 Entregado + 10%`** junto a `⭐ Pedir reseña` en el chat.
 

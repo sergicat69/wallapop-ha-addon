@@ -1,4 +1,4 @@
-const CLIENT_VERSION = "2.18.2";
+const CLIENT_VERSION = "2.19.0";
 
 const state = {
   profiles: [],
@@ -677,6 +677,13 @@ function renderInbox() {
           ? `<span class="rating-pill">⭐ ${rVal.toFixed(1)}</span>`
           : `<span class="rating-pill warn">⚠️ 0★</span>`;
       const hotHtml = c.hot_lead ? `<span class="hot-badge" title="Comprador con alta intención">🔥</span>` : "";
+      const aiMuteHtml = c.ai_muted
+        ? c.ai_mute_reason === "discarded"
+          ? `<span class="rating-pill warn" title="Chat descartado · IA y seguimiento pausados">🚫 Descartado</span>`
+          : c.ai_mute_reason === "whatsapp"
+          ? `<span class="rating-pill" title="Llevado a WhatsApp · IA y seguimiento pausados">📱 WA</span>`
+          : `<span class="rating-pill warn" title="IA y seguimiento pausados en este chat">🔕 IA off</span>`
+        : "";
       const profBadge =
         state.profiles.length > 1 && c.profile_name
           ? `<span class="profile-pill" style="background:${escapeHtml(c.profile_color || "#13c1ac")}">${escapeHtml(c.profile_name)}</span>`
@@ -686,7 +693,7 @@ function renderInbox() {
         <img class="chat-thumb" src="${escapeHtml(c.item.image_url || "./static/icon.svg")}" alt="" />
         <div class="chat-meta">
           <div class="chat-top">
-            <span class="chat-user">${profBadge}${hotHtml}${escapeHtml(c.with_user.name)}${ratingHtml}</span>
+            <span class="chat-user">${profBadge}${hotHtml}${escapeHtml(c.with_user.name)}${ratingHtml}${aiMuteHtml}</span>
             <span class="chat-time">${formatTime(c.last_message.timestamp)}</span>
           </div>
           <div class="chat-item-title">${escapeHtml(c.item.title)} · ${c.item.price ?? ""}€</div>
@@ -733,6 +740,67 @@ async function openChatById(convId) {
   }
 }
 
+function updateChatAiMuteUI(muted, reason) {
+  const btnMute = $("#btn-chat-ai-mute");
+  const btnDiscard = $("#btn-chat-discard");
+  if (btnMute) {
+    btnMute.textContent = muted ? "🔕" : "🤖";
+    btnMute.style.opacity = muted ? "1" : "0.9";
+    btnMute.style.borderColor = muted ? "#f59e0b" : "";
+    btnMute.title = muted
+      ? `IA y seguimiento pausados (${reason || "manual"}). Toca para reactivar.`
+      : "IA activa en este chat. Toca para pausar IA y seguimiento automático.";
+  }
+  if (btnDiscard) {
+    const isDisc = Boolean(muted && reason === "discarded");
+    btnDiscard.style.borderColor = isDisc ? "#ef4444" : "";
+    btnDiscard.style.opacity = isDisc ? "1" : "0.85";
+    btnDiscard.title = isDisc
+      ? "Chat marcado como descartado (IA y seguimiento 24h pausados)"
+      : "Descartar encargo (pausa IA y seguimiento 24h en este chat)";
+  }
+}
+
+async function setActiveChatAiMute(muted, reason) {
+  const conv = state.activeConv;
+  if (!conv) return;
+  const res = await api(`conversations/${encodeURIComponent(conv.id)}/ai-mute`, {
+    method: "POST",
+    body: JSON.stringify({ muted, reason }),
+  });
+  if (!res.ok) {
+    showToast(res.error || "No se pudo actualizar el estado de IA");
+    return;
+  }
+  conv.ai_muted = Boolean(res.ai_muted);
+  conv.ai_mute_reason = res.ai_mute_reason || "";
+  if (conv.ai_muted && conv.ai_mute_reason === "discarded") {
+    conv.dismissed_cold = true;
+  }
+  updateChatAiMuteUI(conv.ai_muted, conv.ai_mute_reason);
+  renderInbox();
+  if (!conv.ai_muted) {
+    showToast("🤖 IA y seguimiento reactivados en este chat");
+  } else if (conv.ai_mute_reason === "discarded") {
+    showToast("🚫 Chat descartado: IA y seguimiento 24h pausados");
+  } else {
+    showToast("🔕 IA y seguimiento pausados en este chat");
+  }
+}
+
+$("#btn-chat-ai-mute")?.addEventListener("click", () => {
+  const conv = state.activeConv;
+  if (!conv) return;
+  const nextMuted = !conv.ai_muted;
+  setActiveChatAiMute(nextMuted, nextMuted ? "manual" : "unmuted");
+});
+
+$("#btn-chat-discard")?.addEventListener("click", () => {
+  const conv = state.activeConv;
+  if (!conv) return;
+  setActiveChatAiMute(true, "discarded");
+});
+
 async function openChat(convId) {
   const conv = state.conversations.find((c) => c.id === convId);
   if (!conv) return;
@@ -744,6 +812,7 @@ async function openChat(convId) {
   }
   $("#chat-modal-user").textContent = state.profiles.length > 1 && conv.profile_name ? `${conv.with_user.name} · [${conv.profile_name}]` : conv.with_user.name;
   $("#chat-modal-item").textContent = `${conv.item.title} (${conv.item.price ?? ""}€)`;
+  updateChatAiMuteUI(Boolean(conv.ai_muted), conv.ai_mute_reason || "");
   $("#chat-messages").innerHTML = `<div class="empty">Cargando mensajes...</div>`;
   openModal("chat-modal");
 
@@ -755,6 +824,12 @@ async function openChat(convId) {
   if (!data.ok) {
     $("#chat-messages").innerHTML = `<div class="empty">${escapeHtml(data.error || "Error")}</div>`;
     return;
+  }
+  if (typeof data.ai_muted === "boolean") {
+    conv.ai_muted = data.ai_muted;
+    conv.ai_mute_reason = data.ai_mute_reason || "";
+    updateChatAiMuteUI(conv.ai_muted, conv.ai_mute_reason);
+    renderInbox();
   }
   state.activeMessages = data.messages || [];
   const draftBox = $("#chat-ai-draft-box");
